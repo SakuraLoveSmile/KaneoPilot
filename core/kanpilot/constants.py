@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 
 SCHEMA_VERSION = 7
 DEFAULT_WORKTREE_POOL_SIZE = 4
@@ -392,6 +393,54 @@ def agents_dir() -> Path:
     if override:
         return Path(override).expanduser()
     return app_support() / "agents"
+
+
+_WORKFLOW_BEGIN = "<!-- development-workflow:begin v1 -->"
+_WORKFLOW_END = "<!-- development-workflow:end -->"
+_PROJECT_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+_AGENTS_PROJECT_ID_RE = re.compile(r"^Project-ID:\s*([^\r\n]+)$", re.MULTILINE)
+_PARENT_PROJECT_PREFIX = {
+    "personal project": "personal",
+    "personal-project": "personal",
+    "fork project": "fork",
+    "fork-project": "fork",
+}
+
+
+def project_dir_name(repository) -> str:
+    """Resolve the unified Project Worktree container directory name for a repository.
+
+    Priority:
+    1. ``Project-ID: <id>`` in ``<repository>/AGENTS.md`` (regular non-symlink file).
+    2. Parent directory mapping (``Personal Project`` -> ``personal-<slug>``,
+       ``Fork Project`` -> ``fork-<slug>``).
+    3. Fallback to the repository directory name.
+    """
+    path = Path(repository).expanduser().resolve()
+    name = path.name
+    if not name:
+        return ""
+    agents = path / "AGENTS.md"
+    if agents.is_file() and not agents.is_symlink():
+        try:
+            text = agents.read_text(encoding="utf-8", errors="ignore")[:65536]
+        except OSError:
+            text = ""
+        block = text
+        if _WORKFLOW_BEGIN in text:
+            start = text.index(_WORKFLOW_BEGIN) + len(_WORKFLOW_BEGIN)
+            end = text.find(_WORKFLOW_END, start)
+            if end != -1:
+                block = text[start:end]
+        matches = [match.strip() for match in _AGENTS_PROJECT_ID_RE.findall(block)]
+        if len(matches) == 1 and _PROJECT_ID_RE.fullmatch(matches[0]):
+            return matches[0]
+    prefix = _PARENT_PROJECT_PREFIX.get(path.parent.name.strip().lower())
+    if prefix:
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if slug:
+            return f"{prefix}-{slug}"
+    return name
 
 
 def worktrees_root(setting_value=None) -> Path:

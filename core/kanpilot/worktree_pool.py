@@ -83,7 +83,9 @@ def project_root(conn, repository, task_id):
             Path.home() / "Library/Application Support/KaneoPilot").resolve():
         # Preserve explicitly relocated data installations.
         return old
-    name = Path(repository).resolve().name
+    resolved_repo = Path(repository).expanduser().resolve()
+    raw_name = resolved_repo.name
+    name = constants.project_dir_name(resolved_repo)
     if not name:
         raise util.bad_request("任务仓库缺少项目目录名")
     root = unified / name / "managed-worktrees"
@@ -91,12 +93,19 @@ def project_root(conn, repository, task_id):
     row = db.get_task(conn, task_id)
     delivery = (db.task_extra(row).get("delivery") or {}) if row else {}
     pending = db.get_setting(conn, "task_workspace_preparing:" + task_id) or {}
-    for identity in (delivery, pending.get("delivery") or {}):
-        if identity.get("worktree_path") == str(old / task_id / "run"):
-            return old
-    slot = conn.execute("SELECT 1 FROM worktree_slots WHERE task_id=? AND worktrees_root=?",
-                        (task_id, str(old))).fetchone()
-    return old if slot else root
+    legacy_root = unified / raw_name / "managed-worktrees" if raw_name else None
+    candidates = [old]
+    if legacy_root is not None and legacy_root != root and legacy_root != old:
+        candidates.append(legacy_root)
+    for candidate in candidates:
+        for identity in (delivery, pending.get("delivery") or {}):
+            if identity.get("worktree_path") == str(candidate / task_id / "run"):
+                return candidate
+        slot = conn.execute("SELECT 1 FROM worktree_slots WHERE task_id=? AND worktrees_root=?",
+                            (task_id, str(candidate))).fetchone()
+        if slot:
+            return candidate
+    return root
 
 
 def _stage_path(root, task_id, stage):

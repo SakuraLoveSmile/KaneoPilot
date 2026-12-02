@@ -323,10 +323,14 @@ def _worktree_path(conn, value):
     # also preserves attempts started before the unified worktree location.
     if value.get('worktree_path'):
         return Path(value['worktree_path'])
-    context=value['context'];task_id=context['identity']['task_id']
-    root=Path(os.environ.get('KANPILOT_RELEASE_WORKTREE_ROOT',
+    context = value['context']
+    task_id = context['identity']['task_id']
+    root = Path(os.environ.get('KANPILOT_RELEASE_WORKTREE_ROOT',
         str(Path.home() / 'Documents/Code/Project/Project Worktree')))
-    return root / Path(context['repository']).name / ('release-verify-'+task_id+'-'+value['verification_id'])
+    name = constants.project_dir_name(context['repository'])
+    if not name:
+        raise util.bad_request('任务仓库缺少项目目录名')
+    return root / name / ('release-verify-' + task_id + '-' + value['verification_id'])
 
 
 def _worktree(conn, value, now):
