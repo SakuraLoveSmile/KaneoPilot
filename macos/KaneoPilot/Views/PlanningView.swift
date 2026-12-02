@@ -761,7 +761,7 @@ struct PlanningView: View {
     private func startResultRow(_ result: StartPlanResult) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: Spacing.s) {
-                Text(model.taskTitle(for: result.taskId))
+                Text(todos.first { $0.taskId == result.taskId }?.title ?? model.taskTitle(for: result.taskId))
                     .font(.kpBody.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 resultBadge(for: result)
