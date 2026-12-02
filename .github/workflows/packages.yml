@@ -2,7 +2,7 @@ name: Packages
 
 on:
   push:
-    branches: ['**']
+    branches: [dev, main]
     tags: ['v*', '!v*-test.*', '!v*-dev.*']
     paths-ignore: ['docs/plans/**']
   pull_request:
