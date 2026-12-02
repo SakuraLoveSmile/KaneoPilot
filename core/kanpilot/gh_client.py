@@ -176,8 +176,12 @@ def pr_view(repo_slug, number, *, merge_checks=False, merge_commit=False) -> dic
     fields = PR_MERGE_FIELDS if merge_checks else PR_FIELDS
     if merge_commit:
         fields += ",mergeCommit"
-    return _pr(_run(["pr", "view", str(number), "--repo", _repo(repo_slug),
-                    "--json", fields], read_only=True))
+    pr = _pr(_run(["pr", "view", str(number), "--repo", _repo(repo_slug),
+                  "--json", fields], read_only=True))
+    if merge_checks and isinstance(pr.get("statusCheckRollup"), list):
+        from . import check_rounds
+        pr["statusCheckRollup"] = check_rounds.current_checks(pr["statusCheckRollup"], repo_slug)
+    return pr
 
 
 def pr_merge(repo_slug, number, *, sha) -> dict:

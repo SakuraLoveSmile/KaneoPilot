@@ -139,42 +139,16 @@ def _check_item(raw, repo):
             "completed_at": _stamp(raw.get("completedAt"))}
 
 
-def _newest(entries):
-    """completedAt first, then startedAt, then the entry GitHub listed first."""
-    chosen, stamp = entries[0], None
-    for item in entries:
-        current = util.parse_ts(item["completed_at"]) or util.parse_ts(item["started_at"])
-        if current is not None and (stamp is None or current > stamp):
-            chosen, stamp = item, current
-    return chosen
-
-
-def _latest(entries):
-    """The round a checks tab shows for one name.
-
-    A round that is still running is the current one: GitHub can list a superseded
-    round whose completion time is later than the current round's start, so raw
-    timestamps alone would hide the run the user is watching. Within one kind,
-    completedAt, then startedAt, then list order decides.
-    """
-    running = [item for item in entries if item["state"] == "running"]
-    return _newest(running or entries)
-
-
 def _checks(pr, repo):
-    """Group check runs per (workflow, name); the summary counts the grouped view."""
+    """Project the same effective rollup used by the merge, repair and rerun commands."""
     rollup = pr.get("statusCheckRollup")
     if not isinstance(rollup, list):
-        return None, None  # 未读到检查结果，不冒充「没有检查」
-    groups = {}
+        return None, None
+    checks = []
     for raw in rollup:
         item = _check_item(raw, repo)
-        groups.setdefault((item["workflow"] or "", item["name"]), []).append(item)
-    checks = []
-    for entries in groups.values():
-        latest = dict(_latest(entries))
-        latest["superseded_runs"] = len(entries) - 1
-        checks.append(latest)
+        item["superseded_runs"] = raw.get("superseded_runs", 0) if isinstance(raw, dict) else 0
+        checks.append(item)
     checks.sort(key=lambda item: (_STATE_ORDER[item["state"]], item["workflow"] or "", item["name"]))
     summary = {"total": len(checks), "passed": 0, "failed": 0, "running": 0, "unknown": 0}
     for item in checks:

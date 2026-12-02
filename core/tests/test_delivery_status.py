@@ -136,7 +136,7 @@ class DeliveryStatusTest(KanpilotTestCase):
         self.assertTrue(result["delivery"]["notice_matches_head"])
         self.assertEqual(result["delivery"]["notice"]["state"], "waiting_checks")
 
-    def test_same_name_older_round_folds_into_superseded_runs(self):
+    def test_same_name_without_run_identity_keeps_failure_and_running_check(self):
         self.add_task(**self.delivery())
         rollup = [
             {"__typename": "CheckRun", "name": "test", "workflowName": "CI",
@@ -148,22 +148,14 @@ class DeliveryStatusTest(KanpilotTestCase):
              "startedAt": "2026-11-23T07:58:00Z"},
         ]
         result = self.status(lambda repo, number, **kw: self.pr(statusCheckRollup=rollup))
-        self.assertEqual(len(result["checks"]), 1)
-        check = result["checks"][0]
-        self.assertEqual(check["state"], "running")
-        self.assertEqual(check["superseded_runs"], 1)
-        self.assertEqual(check["started_at"], "2026-11-23T07:58:00Z")
-        self.assertIsNone(check["completed_at"])
+        self.assertEqual([(row["state"], row["superseded_runs"]) for row in result["checks"]],
+                         [("failed", 0), ("running", 0)])
         self.assertEqual(result["checks_summary"],
-                         {"total": 1, "passed": 0, "failed": 0, "running": 1, "unknown": 0})
-        # gate 原样沿用 pr_auto_merge.eligibility：它逐轮看原始 rollup，
-        # 因此被覆盖的旧 FAILURE 仍会挡住合并门（与 checks 的「只留最新一轮」不同）。
+                         {"total": 2, "passed": 0, "failed": 1, "running": 1, "unknown": 0})
         self.assertEqual(result["gate"]["state"], "blocked")
         self.assertFalse(result["gate"]["ready"])
 
-    def test_running_round_wins_over_a_later_completion_of_the_old_round(self):
-        # GitHub 对未完成检查返回 0001-01-01T00:00:00Z；被覆盖那轮的完成时间可能比
-        # 当前轮的开始时间更晚，所以「正在跑的那轮」就是当前轮。
+    def test_running_and_passed_checks_without_run_identity_stay_visible(self):
         self.add_task(**self.delivery())
         rollup = [
             {"__typename": "CheckRun", "name": "test", "workflowName": "CI",
@@ -175,10 +167,9 @@ class DeliveryStatusTest(KanpilotTestCase):
              "completedAt": "0001-01-01T00:00:00Z"},
         ]
         result = self.status(lambda repo, number, **kw: self.pr(statusCheckRollup=rollup))
-        self.assertEqual(len(result["checks"]), 1)
+        self.assertEqual([row["state"] for row in result["checks"]], ["running", "passed"])
         check = result["checks"][0]
-        self.assertEqual(check["state"], "running")
-        self.assertEqual(check["superseded_runs"], 1)
+        self.assertEqual(check["superseded_runs"], 0)
         self.assertIsNone(check["completed_at"])
         self.assertEqual(check["started_at"], "2026-11-23T08:08:02Z")
         self.assertEqual(result["gate"]["state"], "waiting_checks")
@@ -377,11 +368,11 @@ class DeliveryStatusTest(KanpilotTestCase):
         self.assertEqual(checks["unknown-kind"]["state"], "unknown")
         unnamed = checks["未命名检查"]
         self.assertEqual(unnamed["state"], "unknown")
-        self.assertEqual(unnamed["superseded_runs"], 1)
+        self.assertEqual(unnamed["superseded_runs"], 0)
         self.assertEqual([item["state"] for item in result["checks"]],
-                         ["failed", "running", "unknown", "unknown", "passed"])
+                         ["failed", "running", "unknown", "unknown", "unknown", "passed"])
         self.assertEqual(result["checks_summary"],
-                         {"total": 5, "passed": 1, "failed": 1, "running": 1, "unknown": 2})
+                         {"total": 6, "passed": 1, "failed": 1, "running": 1, "unknown": 3})
 
     def test_unknown_check_statuses_are_not_counted_as_failures_or_active_runs(self):
         self.add_task(**self.delivery())
