@@ -410,7 +410,7 @@ struct SettingsView: View {
                 invalidatePiDesktopCatalog()
             }
         }
-        .onChange(of: pdProviderId) { _, _ in
+        .onChange(of: [pdModelSource, pdProviderId]) { _, _ in
             invalidatePiDesktopCatalog()
             guard plusBlockInPlay else { return }
             Task { await refreshPiDesktopCatalog() }
@@ -4835,7 +4835,7 @@ private struct PlusRoleEditor: View {
                 .accessibilityLabel("重新获取 \(roleName) Plus 列表")
             }
         }
-        .task { await refresh() }
+        .task(id: modelSource) { await refresh() }
     }
 
     // MARK: 候选
@@ -4947,12 +4947,12 @@ private struct PlusRoleEditor: View {
             let response = try await model.client.run(
                 "pi-desktop-catalog", payload: payload,
                 as: PiDesktopCatalogResponse.self)
-            guard currentGeneration == generation,
+            guard !Task.isCancelled, currentGeneration == generation,
                   currentRevision == revision else { return }
             catalog = response
             applyDefaults(response)
         } catch {
-            guard currentGeneration == generation else { return }
+            guard !Task.isCancelled, currentGeneration == generation else { return }
             errorText = error.coreMessage
         }
     }
