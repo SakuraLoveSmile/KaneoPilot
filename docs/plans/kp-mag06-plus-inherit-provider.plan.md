@@ -95,3 +95,7 @@ Magpie 接管后 Pi-Desktop 的模型完全由 Magpie 的插件 provider 控制�
 ## 2026-12-02 重新集成
 
 PR #26 已改投 `dev`，基线 `ffd82f7`。此次工作树为项目登记目录下的 `20261202-fix-kp-mag06-plus-inherit-provider`。试合并时，原 dev 在 7 个新增用例中失败 4 个，组合源码的相关 Python 测试通过 241 项及 25 个子测试。切换模型来源也触发目录重读，覆盖不更换服务商、仅切换模式的操作。新基线的云端结果以 PR #26 的 Packages 记录为准。
+
+PR #26 在 `acc34fe` 通过 [Packages 538](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/46842955013)，合入 `dev` 的提交为 `259d70a`。用该构建的独立 macOS 客户端和 FakeCore 打开规划、执行、评审设置，自定义模式下显示夹具服务商已停用，切换跟随模式后均显示当前默认模型。三处保存请求均只包含模型来源、连接文件和权限。规划面板切回自定义时重新显示旧服务商错误。验证未调用真实模型。
+
+状态：待体验。组合提交 `8e7e940` 通过 [dev 集成检查](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/46851672485)，经 [Packages 542](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/46851971482) 发布[开发版 v0.6.2-dev.542](https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.542)。注释标签与 manifest 指向同一源码。下载的 Android APK、macOS DMG、manifest 与 SHA256SUMS 已核对，正式版 latest 仍为 v0.6.0。
