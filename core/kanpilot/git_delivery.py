@@ -269,6 +269,35 @@ def resolve_base(repo: str, preferred: Optional[str]) -> tuple:
         raise _recode(exc, "delivery_base_unknown", "无法确定交付目标分支") from exc
 
 
+def manual_workspace_base(repo, release_policy):
+    branch = _value(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+    head = _value(["rev-parse", "--verify", "HEAD^{commit}"], repo)
+    if not (release_policy.get("release") or {}).get("enabled"):
+        return branch, head
+    if release_policy.get("delivery_base") not in (None, branch):
+        return branch, head
+    # A local manual task can deliberately start on an unpublished feature.
+    # Only substitute the same branch's configured origin upstream when its
+    # history was replaced. Keep local commits on ordinarily divergent branches.
+    ref = "refs/remotes/origin/" + branch
+    tracking = _value(["for-each-ref", "--format=%(refname) %(upstream)", "refs/heads/" + branch], repo)
+    if "refs/heads/" + branch + " " + ref not in tracking.splitlines():
+        return branch, head
+    upstream = _value(["for-each-ref", "--format=%(objectname) %(refname)", ref], repo)
+    tip = next((line.split()[0] for line in upstream.splitlines() if line.endswith(" " + ref)), None)
+    if not tip or tip == head:
+        return branch, head
+    result = _local_probe(["git", "-C", str(repo), "--no-replace-objects", "merge-base", head, tip],
+                          timeout=10, label="任务基线核对", capture_output=True, env=git_env())
+    if result.returncode == 0:
+        return branch, head
+    if result.returncode != 1:
+        raise GitDeliveryError("git_probe_failed", "无法核对本地分支和交付分支的共同祖先")
+    if _value(["rev-parse", "--is-shallow-repository"], repo) == "true":
+        raise GitDeliveryError("worktree_invalid", "浅克隆的提交历史不足以确认任务基线，请补全历史后重新规划")
+    return branch, tip
+
+
 def _task_id(task_id):
     if not isinstance(task_id, str) or not re.fullmatch(r"[a-z0-9]{8,64}", task_id):
         raise GitDeliveryError("worktree_invalid", "任务标识必须为 8 至 64 位小写字母或数字")

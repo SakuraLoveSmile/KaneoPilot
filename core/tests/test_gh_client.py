@@ -214,3 +214,25 @@ def test_create_preserves_definitive_write_rejection(kind):
         gh.pr_create("owner/repo", base="main", head="task", title="test", body="body")
     assert caught.value is error and not getattr(caught.value, "operation_dispatched", False)
     view.assert_not_called()
+
+
+@pytest.mark.parametrize("message,kind", [
+    ("gh: No common ancestor between release/next and abc. (HTTP 404)", "unrelated_history"),
+    ("gh: Not Found (HTTP 404)", "not_found"),
+    ("gh: Forbidden (HTTP 403)", "auth"),
+])
+def test_compare_only_classifies_explicit_missing_ancestor(fake_gh, monkeypatch, message, kind):
+    monkeypatch.setenv("FAKE_GH_ERROR", message)
+    with pytest.raises(gh.GhError) as caught:
+        gh.require_pr_base_history("owner/repo", "release/next", "a" * 40)
+    assert caught.value.kind == kind
+
+
+def test_compare_reads_live_base_and_frozen_sha():
+    head = "b" * 40
+    with patch.object(gh, "_run", return_value={"merge_base_commit": {"sha": "a" * 40}}) as read:
+        gh.require_pr_base_history("owner/repo", "release/next", head)
+    read.assert_called_once_with(["api", f"repos/owner/repo/compare/release%2Fnext...{head}?per_page=1&page=2"], read_only=True)
+    with patch.object(gh, "_run", return_value={}), pytest.raises(gh.GhError) as caught:
+        gh.require_pr_base_history("owner/repo", "main", head)
+    assert caught.value.kind == "transient"

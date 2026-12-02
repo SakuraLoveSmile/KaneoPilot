@@ -362,6 +362,8 @@ def _failure(ctx, payload, task, delivery, failure):
                 code = "gh_unavailable"
             elif failure.code != "push_failed":
                 code = "delivery_commit_failed"
+        elif failure.kind == "unrelated_history":
+            code = "branch_diverged"
         elif failure.kind == "auth":
             code = "gh_not_logged_in"   # ladder 2 environmental
         elif failure.kind == "missing":
@@ -457,6 +459,8 @@ def _publish(ctx, payload, task, delivery, contract):
             pr = next((p for p in prs if p["state"] == "OPEN"), None)
             pr = pr or next((p for p in prs if p["state"] == "MERGED"), prs[0])
         else:
+            gh_client.require_pr_base_history(repo, delivery["base_branch"], pushed["pushed_sha"])
+            boundary()
             titles = {}
             for item in delivery.get("commits") or []:
                 sha = item.get("sha", "")

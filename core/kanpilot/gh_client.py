@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import constants, util
 
@@ -144,6 +144,25 @@ def pr_list(repo_slug, head_branch) -> list:
     if not isinstance(values, list):
         raise GhError("transient", "GitHub PR 列表不可确认")
     return [_pr(value) for value in values]
+
+
+def require_pr_base_history(repo_slug, base, head_sha):
+    """Check the live base against the exact commit already observed on GitHub."""
+    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", head_sha):
+        raise GhError("rejected", "PR 交付提交无效")
+    # GitHub includes changed files on the first page only. We need just the merge base.
+    path = f"repos/{_repo(repo_slug)}/compare/{quote(base, safe='')}...{head_sha}?per_page=1&page=2"
+    try:
+        value = _run(["api", path], read_only=True)
+    except GhError as exc:
+        if exc.kind == "not_found" and "no common ancestor between " in exc.message.lower():
+            raise GhError("unrelated_history",
+                          f"任务提交 {head_sha[:12]} 与远端目标分支 {base} 没有共同祖先。"
+                          "请从当前目标分支迁移任务改动，重新验证和评审后交付。") from exc
+        raise
+    merge_base = value.get("merge_base_commit") if isinstance(value, dict) else None
+    if not isinstance(merge_base, dict) or not re.fullmatch(r"[0-9a-f]{40,64}", str(merge_base.get("sha"))):
+        raise GhError("transient", "GitHub 未返回可核验的共同祖先")
 
 
 def run_rerun_failed(repo_slug, run_id):
