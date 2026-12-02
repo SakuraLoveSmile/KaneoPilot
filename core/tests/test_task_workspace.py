@@ -59,15 +59,19 @@ class TaskWorkspaceTest(KanpilotTestCase):
     def test_manual_release_task_uses_rewritten_upstream_and_preserves_primary(self):
         repo = self.repository()
         before = (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"))
-        remote_tip = git(repo, "commit-tree", "HEAD^{tree}", "-m", "replacement history")
         remote = self.publish_fixture(repo)
+        publisher = self.root / "publisher"
+        git(repo, "clone", str(remote), str(publisher))
+        git(publisher, "config", "user.name", "Publisher")
+        git(publisher, "config", "user.email", "fixture@example.invalid")
+        remote_tip = git(publisher, "commit-tree", "HEAD^{tree}", "-m", "replacement history")
         policy = self.release_policy()
         self.assertEqual(git_delivery.manual_workspace_base(repo, {}), ("main", before[0]))
-        related = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "related")
-        git(repo, "push", str(remote), related + ":refs/heads/main")
+        related = git(publisher, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "related")
+        git(publisher, "push", "origin", related + ":refs/heads/main")
         self.assertEqual(git(repo, "rev-parse", "origin/main"), before[0])
         self.assertEqual(git_delivery.manual_workspace_base(repo, policy), ("main", related))
-        git(repo, "push", str(remote), "+" + remote_tip + ":refs/heads/main")
+        git(publisher, "push", "origin", "+" + remote_tip + ":refs/heads/main")
         result = self.start()
         conn, task, payload = self.stored(result)
         try:
