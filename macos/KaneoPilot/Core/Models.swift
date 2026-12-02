@@ -2765,8 +2765,23 @@ struct PreparePlanInputResponse: Decodable {
     let inputDir: String?
 }
 
+struct PlanBaseCandidates: Decodable {
+    let branch: String
+    let localSha: String
+    let remoteSha: String?
+
+    func choice(_ source: String) -> [String: Any] {
+        var result: [String: Any] = ["source": source, "branch": branch,
+                                     "local_sha": localSha, "remote_sha": NSNull()]
+        if let remoteSha { result["remote_sha"] = remoteSha }
+        return result
+    }
+}
+
 /// start-plans 单项结果：{task_id, request_id?, deduplicated?, code?, error?, waiting_reason?}。
 struct StartPlanResult: Decodable {
+    let baseCandidates: PlanBaseCandidates?
+    let inputId: String?
     let taskId: String?
     let requestId: String?
     let deduplicated: Bool?

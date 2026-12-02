@@ -1386,7 +1386,7 @@ final class AppViewModel: ObservableObject {
     func startPlans(items: [[String: Any]]) async throws -> StartPlansResponse {
         let response = try await client.run("start-plans",
                                             payload: ["items": items],
-                                            timeout: 120,
+                                            timeout: 120 * Double(max(1, items.count)),
                                             as: StartPlansResponse.self)
         if (response.results ?? []).contains(where: { $0.succeeded }) {
             // Desktop 请求由原生会话领取，纯 Desktop 批次不拉起本地 CLI。

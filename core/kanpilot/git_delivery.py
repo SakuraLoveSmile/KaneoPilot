@@ -269,33 +269,104 @@ def resolve_base(repo: str, preferred: Optional[str]) -> tuple:
         raise _recode(exc, "delivery_base_unknown", "无法确定交付目标分支") from exc
 
 
-def manual_workspace_base(repo, release_policy):
-    branch = _value(["rev-parse", "--abbrev-ref", "HEAD"], repo)
-    head = _value(["rev-parse", "--verify", "HEAD^{commit}"], repo)
-    if not (release_policy.get("release") or {}).get("enabled"):
-        return branch, head
-    if release_policy.get("delivery_base") not in (None, branch):
-        return branch, head
-    # A local manual task can deliberately start on an unpublished feature.
-    # Only substitute the same branch's configured origin upstream when its
-    # history was replaced. Keep local commits on ordinarily divergent branches.
-    ref = "refs/remotes/origin/" + branch
-    tracking = _value(["for-each-ref", "--format=%(refname) %(upstream)", "refs/heads/" + branch], repo)
-    if "refs/heads/" + branch + " " + ref not in tracking.splitlines():
-        return branch, head
-    upstream = _value(["for-each-ref", "--format=%(objectname) %(refname)", ref], repo)
-    tip = next((line.split()[0] for line in upstream.splitlines() if line.endswith(" " + ref)), None)
-    if not tip or tip == head:
-        return branch, head
-    result = _local_probe(["git", "-C", str(repo), "--no-replace-objects", "merge-base", head, tip],
-                          timeout=10, label="任务基线核对", capture_output=True, env=git_env())
-    if result.returncode == 0:
-        return branch, head
-    if result.returncode != 1:
-        raise GitDeliveryError("git_probe_failed", "无法核对本地分支和交付分支的共同祖先")
-    if _value(["rev-parse", "--is-shallow-repository"], repo) == "true":
-        raise GitDeliveryError("worktree_invalid", "浅克隆的提交历史不足以确认任务基线，请补全历史后重新规划")
-    return branch, tip
+class PlanBaseChoiceRequired(GitDeliveryError):
+    def __init__(self, message, branch, local_sha, remote_sha):
+        super().__init__("plan_base_choice_required", message)
+        self.candidates = {"branch": branch, "local_sha": local_sha, "remote_sha": remote_sha}
+
+
+def _ref_commit(repo, ref):
+    rows = _value(["for-each-ref", "--format=%(refname) %(objectname)", ref], repo)
+    return next((sha for name, sha in (line.split() for line in rows.splitlines()) if name == ref), None)
+
+
+def _choose_base(prompt, choice):
+    if choice is None:
+        raise prompt
+    current = prompt.candidates
+    source = choice.get("source") if isinstance(choice, dict) else None
+    if (source not in ("local", "remote") or not current[source + "_sha"]
+            or choice != dict(current, source=source)):
+        raise PlanBaseChoiceRequired("候选提交已变化，请按当前版本重新选择。 " + prompt.message,
+                                     current["branch"], current["local_sha"], current["remote_sha"])
+    return current["branch"], current[source + "_sha"]
+
+
+def _plan_base(repo, preferred, *, task_branch=None, choice=None, reviewed=False):
+    """Read the live target and freeze its fetched commit without updating any local heads."""
+    if preferred:
+        try:
+            valid = _value(["check-ref-format", "--branch", preferred], repo)
+        except GitDeliveryError as exc:
+            raise GitDeliveryError("delivery_base_unknown", "目标分支名称无效") from exc
+        if valid != preferred:
+            raise GitDeliveryError("delivery_base_unknown", "请使用明确的目标分支名称")
+    refs = ["HEAD"]
+    if preferred:
+        refs.append("refs/heads/" + preferred)
+    if task_branch:
+        refs.append("refs/heads/" + task_branch)
+    base = preferred
+    try:
+        listing = _value(["ls-remote", "--symref", "origin", *refs], repo, 20)
+        advertised = {}
+        default = None
+        for line in listing.splitlines():
+            value, _, ref = line.partition("\t")
+            if ref == "HEAD" and value.startswith("ref: refs/heads/"):
+                default = value[len("ref: refs/heads/"):]
+            else:
+                advertised[ref] = value
+        base = preferred or default
+        if not base or (preferred and "refs/heads/" + preferred not in advertised):
+            raise GitDeliveryError("delivery_base_unknown", missing_base_message(preferred, default)
+                                   if preferred else "无法确定 origin 默认交付分支，请配置目标分支")
+        if task_branch and "refs/heads/" + task_branch in advertised:
+            raise GitDeliveryError("branch_exists", "origin 上已有本任务同名分支，不能收养")
+        # Fetch the advertised object, with no destination or configured refmap.
+        # Even a custom fetch refspec cannot move a local branch or index.
+        remote = advertised.get("refs/heads/" + base) if preferred else advertised.get("HEAD")
+        if not remote or not re.fullmatch(r"[0-9a-f]{40,64}", remote):
+            raise GitDeliveryError("delivery_base_unknown", "远端目标分支没有有效提交")
+        _git(["-c", "remote.origin.followRemoteHEAD=never", "fetch", "--no-prune", "--no-prune-tags", "--no-tags",
+              "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "origin", remote], repo, 60)
+    except GitDeliveryError as exc:
+        if exc.code != "delivery_commit_failed":
+            raise
+        base = base or origin_branch_info(repo)[0]
+        if not base:
+            raise GitDeliveryError("git_transient", "无法同步或确定 origin 的默认分支，请恢复连接或配置交付目标分支后重试") from exc
+        local = _ref_commit(repo, "refs/heads/" + base)
+        if reviewed or not local:
+            raise _recode(exc, "git_transient", "无法同步规划目标分支，请恢复连接后重试") from exc
+        return _choose_base(PlanBaseChoiceRequired(
+            f"远端同步未完成。可重试同步，或使用本地 {base} 的已提交版本开始规划。",
+            base, local, None), choice)
+    remote = _value(["rev-parse", "--verify", remote + "^{commit}"], repo)
+    local = _ref_commit(repo, "refs/heads/" + base)
+    if local and local != remote and not reviewed:
+        ancestor = _local_probe(["git", "-C", str(repo), "--no-replace-objects", "merge-base", local, remote],
+                                timeout=10, label="规划基线核对", capture_output=True, env=git_env())
+        if ancestor.returncode not in (0, 1):
+            raise GitDeliveryError("git_probe_failed", "无法核对本地与远端提交历史")
+        if ancestor.returncode == 0 and ancestor.stdout.decode().strip() != local:
+            return _choose_base(PlanBaseChoiceRequired(
+                f"本地 {base} 有 origin/{base} 中没有的提交，请选择本次规划使用的版本。",
+                base, local, remote), choice)
+        if ancestor.returncode == 1 and _value(["rev-parse", "--is-shallow-repository"], repo) == "true":
+            raise GitDeliveryError("worktree_invalid", "浅克隆历史不足，请补全历史后重新规划")
+    if choice is not None:
+        raise GitDeliveryError("conflict", "规划基线已变化，请重新开始规划以使用最新远端版本")
+    return base, remote
+
+
+def manual_workspace_base(repo, release_policy, *, task_branch=None, choice=None, managed=False):
+    if managed or (release_policy.get("release") or {}).get("enabled"):
+        return _plan_base(repo, release_policy.get("delivery_base"), task_branch=task_branch, choice=choice)
+    if choice is not None:
+        raise GitDeliveryError("conflict", "项目交付策略已变化，请重新开始规划")
+    return (_value(["rev-parse", "--abbrev-ref", "HEAD"], repo),
+            _value(["rev-parse", "--verify", "HEAD^{commit}"], repo))
 
 
 def _task_id(task_id):
@@ -305,11 +376,8 @@ def _task_id(task_id):
 
 def prepare_branch_worktree(repo, task_id, *, base_branch, worktrees_root, initial_head_sha=None) -> dict:
     _task_id(task_id)
-    try:
-        _git(["fetch", "--prune", "origin"], repo, 60)
-    except GitDeliveryError as exc:
-        raise _recode(exc, "git_transient", "获取远端分支失败") from exc
-    base, sha = resolve_base(repo, base_branch)
+    branch = constants.DELIVERY_BRANCH_PREFIX + task_id
+    base, sha = _plan_base(repo, base_branch, task_branch=branch, reviewed=initial_head_sha is not None)
     head = sha
     if initial_head_sha is not None:
         if not isinstance(initial_head_sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", initial_head_sha):
@@ -317,12 +385,8 @@ def prepare_branch_worktree(repo, task_id, *, base_branch, worktrees_root, initi
         head = _value(["rev-parse", "--verify", initial_head_sha + "^{commit}"], repo)
         if head != initial_head_sha:
             raise GitDeliveryError("worktree_invalid", "修复基线提交不精确")
-    branch = constants.DELIVERY_BRANCH_PREFIX + task_id
     path = Path(worktrees_root).expanduser() / task_id / "run"
-    refs = set(_value(["for-each-ref", "--format=%(refname)", "refs/heads/" + branch,
-                       "refs/remotes/origin/" + branch], repo).splitlines())
-    if "refs/remotes/origin/" + branch in refs:
-        raise GitDeliveryError("branch_exists", "origin 上已有本任务同名分支，不能收养")
+    refs = set(_value(["for-each-ref", "--format=%(refname)", "refs/heads/" + branch], repo).splitlines())
     if "refs/heads/" + branch in refs:
         listing = _value(["worktree", "list", "--porcelain"], repo)
         registered = any(dict(line.split(" ", 1) for line in block.splitlines() if " " in line).get("worktree") == str(path)
@@ -365,13 +429,15 @@ def _local_task_id(task_id):
         raise GitDeliveryError("worktree_invalid", "任务标识不适合创建工作树")
 
 
-def prepare_local_branch_worktree(repo, task_id, *, worktrees_root, base_sha=None, base_branch=None) -> dict:
+def prepare_local_branch_worktree(repo, task_id, *, worktrees_root, base_sha=None, base_branch=None,
+                                  mode="manual", initial_head_sha=None) -> dict:
     """Freeze committed local HEAD without fetching or copying primary changes."""
     _local_task_id(task_id)
     try:
         if base_sha is not None and not re.fullmatch(r"[0-9a-f]{40,64}", base_sha):
             raise GitDeliveryError("worktree_invalid", "修复基线提交标识无效")
         sha = _value(["rev-parse", "--verify", (base_sha or "HEAD") + "^{commit}"], repo)
+        head = _value(["rev-parse", "--verify", initial_head_sha + "^{commit}"], repo) if initial_head_sha else sha
         base = base_branch or _value(["rev-parse", "--abbrev-ref", "HEAD"], repo)
         branch = constants.DELIVERY_BRANCH_PREFIX + task_id
         path = Path(worktrees_root).expanduser().resolve() / task_id / "run"
@@ -381,14 +447,14 @@ def prepare_local_branch_worktree(repo, task_id, *, worktrees_root, base_sha=Non
         if refs or os.path.lexists(path):
             raise GitDeliveryError("branch_exists", "任务分支或工作树路径已存在，未覆盖现有成果")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _git(["worktree", "add", "-b", branch, str(path), sha], repo, 60)
+        _git(["worktree", "add", "-b", branch, str(path), head], repo, 60)
     except GitDeliveryError as exc:
         raise _recode(exc, "worktree_invalid", "创建本地任务工作树失败") from exc
     except OSError as exc:
         raise GitDeliveryError("worktree_invalid", "创建本地任务工作树失败：" + str(exc)) from exc
-    return {"mode": "manual", "workspace_version": 1, "branch": branch,
+    return {"mode": mode, "workspace_version": 1, "branch": branch,
             "worktree_path": str(path), "base_branch": base,
-            "base_sha": sha, "head_sha": sha}
+            "base_sha": sha, "head_sha": head}
 
 
 def _common_dir(repo):

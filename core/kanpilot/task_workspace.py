@@ -145,13 +145,14 @@ def payload_fields(delivery):
     return fields
 
 
-def prepare_for_submission(conn, task_id, repository, task=None, *, release_policy=None):
+def prepare_for_submission(conn, task_id, repository, task=None, *, release_policy=None, base_choice=None):
     """Outside a write transaction, prepare first-time local task registration.
 
     A historical request or execution keeps its frozen, unversioned contract.
     PR delivery and manual takeover already own their branch and are reused.
     """
     delivery = core.delivery_of(task) if task is not None else {}
+    managed = task is not None and core.is_automation_managed(task)
     fingerprint = util.jdump(delivery)
     if delivery.get("workspace_version") == 1:
         try:
@@ -166,7 +167,7 @@ def prepare_for_submission(conn, task_id, repository, task=None, *, release_poli
             (task["plan_path"] or task["run_id"] or conn.execute(
                 "SELECT 1 FROM requests WHERE task_id=? LIMIT 1", (task_id,)).fetchone())):
         return None
-    base_sha, base_branch = None, None
+    base_sha, base_branch, reviewed = None, None, None
     if task is not None and task["plan_kind"] == "review_fix" and task["review_source_task_id"]:
         source = db.require_task(conn, task["review_source_task_id"])
         util.require(Path(source["repository"]).expanduser().resolve() == Path(repository).expanduser().resolve(),
@@ -175,7 +176,9 @@ def prepare_for_submission(conn, task_id, repository, task=None, *, release_poli
         matching = [review for review in reviews if isinstance(review, dict)
                     and review.get("review_key") == task["review_key"] and review.get("head_sha")]
         util.require(bool(matching), "原评审没有固定提交，须先完成固定分支评审", "worktree_invalid")
-        base_sha = matching[-1]["head_sha"]
+        reviewed = review_fix_head(conn, task) if managed else matching[-1]["head_sha"]
+        util.require(isinstance(reviewed, str) and re.fullmatch(r"[0-9a-f]{40,64}", reviewed),
+                     "原评审的固定提交无效", "worktree_invalid")
         base_branch = core.delivery_of(source).get("branch")
         util.require(bool(base_branch), "原评审任务缺少分支登记", "worktree_invalid")
     root = worktree_pool.project_root(conn, repository, task_id)
@@ -190,13 +193,19 @@ def prepare_for_submission(conn, task_id, repository, task=None, *, release_poli
                                        "refs/heads/" + branch, "refs/remotes/origin/" + branch], repository)
             util.require(not refs and not os.path.lexists(path),
                          "任务分支或工作树路径已存在且未登记归属，未覆盖现有成果", "worktree_invalid")
-            if base_sha is None:
-                base_branch, base_sha = git_delivery.manual_workspace_base(repository, release_policy or {})
+            if not reviewed:
+                base_branch, base_sha = git_delivery.manual_workspace_base(
+                    repository, release_policy or {}, task_branch=branch, choice=base_choice, managed=managed)
+            elif managed:
+                base_branch, base_sha = git_delivery._plan_base(
+                    repository, (release_policy or {}).get("delivery_base"), task_branch=branch, reviewed=True)
+            else:
+                base_sha = reviewed
             identity = {
-                "mode": "manual", "workspace_version": 1,
+                "mode": "pr" if managed else "manual", "workspace_version": 1,
                 "branch": branch, "worktree_path": str(path),
                 "base_branch": base_branch, "base_sha": base_sha}
-            identity["head_sha"] = identity["base_sha"]
+            identity["head_sha"] = reviewed or base_sha
             intent = {"repository": str(Path(repository).expanduser().resolve()), "delivery": identity}
             # Record ownership before filesystem mutation. Keep this on any later
             # submission rejection or crash so recovery can identify its tree.
@@ -213,7 +222,7 @@ def prepare_for_submission(conn, task_id, repository, task=None, *, release_poli
         util.require(isinstance(delivery, dict)
                      and delivery.get("branch") == constants.DELIVERY_BRANCH_PREFIX + task_id
                      and delivery.get("worktree_path") == str(root.expanduser().resolve() / task_id / "run")
-                     and delivery.get("base_sha") == delivery.get("head_sha")
+                     and delivery.get("head_sha") == (reviewed or delivery.get("base_sha"))
                      and (base_sha is None or delivery.get("base_sha") == base_sha),
                      "准备中的任务工作区身份不符", "worktree_invalid")
         if os.path.lexists(delivery["worktree_path"]):
@@ -222,11 +231,15 @@ def prepare_for_submission(conn, task_id, repository, task=None, *, release_poli
         else:
             created = git_delivery.prepare_local_branch_worktree(
                 repository, task_id, worktrees_root=root,
-                base_sha=delivery["base_sha"], base_branch=delivery["base_branch"])
+                base_sha=delivery["base_sha"], base_branch=delivery["base_branch"], mode=delivery["mode"],
+                initial_head_sha=reviewed)
             util.require(created == delivery, "创建的任务工作区与准备登记不符", "worktree_invalid")
         state = git_delivery.worktree_state_sha256(dict(delivery, repository=repository))
+    except git_delivery.PlanBaseChoiceRequired:
+        raise
     except git_delivery.GitDeliveryError as exc:
-        raise util.KanpilotError("worktree_invalid", exc.message) from exc
+        code = "worktree_invalid" if exc.code == "delivery_commit_failed" else exc.code
+        raise util.KanpilotError(code, exc.message) from exc
     return {"delivery": delivery, "fingerprint": fingerprint, "state_sha256": state,
             "intent_key": intent_key}
 

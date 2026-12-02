@@ -743,6 +743,9 @@ struct PlanningView: View {
                     .foregroundStyle(result.deduplicated == true ? Color.kpOrange : Color.kpGreen)
             }
             .font(.kpSmall)
+        } else if result.baseCandidates != nil {
+            Label("选择规划基线", systemImage: "arrow.triangle.branch")
+                .foregroundStyle(Color.kpOrange).font(.kpSmall)
         } else {
             Label {
                 Text(result.code ?? "失败")
@@ -763,7 +766,24 @@ struct PlanningView: View {
                 Spacer()
                 resultBadge(for: result)
             }
-            if let error = result.error {
+            if let bases = result.baseCandidates {
+                Text(result.error ?? "请选择本次规划使用的提交。").font(.kpSmall)
+                if let id = result.taskId, let input = result.inputId, checked.contains(id),
+                   preparations[id]?.response?.inputId == input, preparations[id]?.canStart == true {
+                    HStack(spacing: Spacing.s) {
+                        if let sha = bases.remoteSha {
+                            Button("使用远端 \(sha.prefix(8))") {
+                                Task { await startPlans(only: id, choice: bases.choice("remote")) }
+                            }
+                        }
+                        Button("使用本地 \(bases.localSha.prefix(8))") {
+                            Task { await startPlans(only: id, choice: bases.choice("local")) }
+                        }
+                        Button("重试同步") { Task { await startPlans(only: id) } }
+                    }
+                    .controlSize(.small).disabled(starting)
+                }
+            } else if let error = result.error {
                 Label {
                     Text(error)
                         .foregroundStyle(Color.primary)
@@ -802,21 +822,23 @@ struct PlanningView: View {
         }
     }
 
-    private func startPlans() async {
+    private func startPlans(only taskID: String? = nil, choice: [String: Any]? = nil) async {
         guard !starting else { return }
         starting = true
         submissionError = nil
         defer { starting = false }
         let items = startableTasks.compactMap { item -> [String: Any]? in
-            guard preparations[item.taskId]?.canStart == true,
+            guard taskID == nil || item.taskId == taskID,
+                  preparations[item.taskId]?.canStart == true,
                   let response = preparations[item.taskId]?.response,
                   let inputID = response.inputId,
                   let sha = response.inputSha256 else { return nil }
             // v3 §5.23.2 + v4 §5.24.3：每项总是提交明确的运行端与方式；
             // Plus / Qoder 只允许内置规划。
-            return ["input_id": inputID, "input_sha256": sha,
-                    "planner_method": effectiveMethod,
-                    "planner_backend": batchBackend]
+            var payload: [String: Any] = ["input_id": inputID, "input_sha256": sha,
+                                          "planner_method": effectiveMethod, "planner_backend": batchBackend]
+            if let choice { payload["base_choice"] = choice }
+            return payload
         }
         guard !items.isEmpty else { return }
         do {
