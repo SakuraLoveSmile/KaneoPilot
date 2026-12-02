@@ -76,6 +76,18 @@ class DeliveryStageContract(unittest.TestCase):
         row = self.f.ctx.conn.execute("SELECT status FROM runtime_operations WHERE tool='github_pr_create'").fetchone()
         self.assertEqual(row["status"], "accepted")
 
+    def test_rewritten_base_preserves_existing_unknown_create_receipt(self):
+        with patch.object(gh_client, "pr_list", return_value=[]), patch.object(
+                gh_client, "pr_create", side_effect=gh_client.GhError("timeout", "lost")) as create:
+            self.assertEqual(self.f.publish_delivery()["operation_state"], "unknown")
+            with patch.object(gh_client, "require_pr_base_history", side_effect=gh_client.GhError(
+                    "unrelated_history", "没有共同祖先")):
+                self.assertEqual(self.f.publish_delivery()["failure_code"], "branch_diverged")
+        self.assertEqual(create.call_count, 1)
+        receipts = self.f.ctx.conn.execute(
+            "SELECT status FROM runtime_operations WHERE tool='github_pr_create'").fetchall()
+        self.assertEqual([row["status"] for row in receipts], ["unknown"])
+
     def test_unknown_comment_survives_new_claim_without_resend(self):
         with patch.object(remote, "post_comment", side_effect=bridge.BridgeError("lost")) as post:
             self.assertEqual(self.f.publish_delivery()["operation_state"], "unknown")

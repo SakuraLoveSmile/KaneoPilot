@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import KanpilotTestCase
-from kanpilot import cmd_dispatch, core, db, git_delivery, pi_desktop_planner, planner_inputs, task_workspace, util, worktree_pool, planner_runner
+from kanpilot import auto_intake, automation_policy, branch_naming, cmd_dispatch, core, db, git_delivery, pi_desktop_planner, planner_inputs, task_workspace, util, worktree_pool, planner_runner
 
 
 def git(repo, *args):
@@ -40,6 +40,144 @@ class TaskWorkspaceTest(KanpilotTestCase):
         payload = db.request_payload(db.get_request(conn, result["request_id"]))
         return conn, task, payload
 
+    def publish_fixture(self, repo):
+        remote = self.root / "origin.git"
+        git(repo, "init", "--bare", "--initial-branch=main", str(remote))
+        git(repo, "remote", "add", "origin", str(remote))
+        git(repo, "push", "-u", "origin", "main")
+        git(repo, "remote", "set-head", "origin", "main")
+        return remote
+
+    def release_policy(self, **fields):
+        policy = {"release": {"enabled": True, "required_assets": ["test.zip"]}, **fields}
+        with db.connect(self.db_path) as conn, db.write_txn(conn):
+            mappings = db.get_setting(conn, "project_mappings")
+            mappings["items"]["fixture-project-feedback"]["automation"] = policy
+            db.set_setting(conn, "project_mappings", mappings)
+        return policy
+
+    def test_manual_release_task_uses_rewritten_upstream_and_preserves_primary(self):
+        repo = self.repository()
+        before = (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"))
+        remote = self.publish_fixture(repo)
+        publisher = self.root / "publisher"
+        git(repo, "clone", str(remote), str(publisher))
+        git(publisher, "config", "user.name", "Publisher")
+        git(publisher, "config", "user.email", "fixture@example.invalid")
+        remote_tip = git(publisher, "commit-tree", "HEAD^{tree}", "-m", "replacement history")
+        policy = self.release_policy()
+        self.assertEqual(git_delivery.manual_workspace_base(repo, {}), ("main", before[0]))
+        related = git(publisher, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "related")
+        git(publisher, "push", "origin", related + ":refs/heads/main")
+        self.assertEqual(git(repo, "rev-parse", "origin/main"), before[0])
+        self.assertEqual(git_delivery.manual_workspace_base(repo, policy), ("main", related))
+        git(publisher, "push", "origin", "+" + remote_tip + ":refs/heads/main")
+        result = self.start()
+        conn, task, payload = self.stored(result)
+        try:
+            workspace = task_workspace.verify_plan_workspace(task, payload)
+            self.assertEqual(git(workspace, "rev-parse", "HEAD"), remote_tip)
+            self.assertEqual(core.delivery_of(task)["base_sha"], remote_tip)
+            self.assertEqual(cmd_dispatch._ensure_worktree(task, task["task_id"], "fixture-run", conn),
+                             (workspace, "branch"))
+        finally:
+            conn.close()
+        self.assertEqual(before, (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain")))
+
+    def test_divergent_configured_target_prompts_per_item_and_rechecks_before_queue(self):
+        repo = self.repository()
+        remote = self.publish_fixture(repo)
+        self.release_policy(delivery_base="dev")
+        remote_tip = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote dev")
+        git(repo, "push", str(remote), remote_tip + ":refs/heads/dev")
+        local = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "local dev")
+        git(repo, "branch", "dev", local)
+        before = (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"), git(repo, "write-tree"))
+        prompt = self.start()
+        self.assertEqual(prompt["code"], "plan_base_choice_required")
+        item = {"input_id": prompt["input_id"]}
+        def submit(**extra):
+            return self.call("start-plans", {"items": [dict(item, **extra)]})["results"][0]
+        with db.connect(self.db_path) as conn:
+            self.assertIsNone(db.get_setting(conn, "task_workspace_preparing:newlocaltask0001"))
+            self.assertIsNone(db.active_request_for_key(conn, "plan:newlocaltask0001"))
+        self.assertEqual(prompt["base_candidates"], dict(branch="dev", local_sha=local, remote_sha=remote_tip))
+        next_tip = git(repo, "commit-tree", "HEAD^{tree}", "-p", remote_tip, "-m", "new dev")
+        git(repo, "push", str(remote), next_tip + ":refs/heads/dev")
+        stale = submit(base_choice=dict(prompt["base_candidates"], source="remote"))
+        self.assertEqual(stale["code"], "plan_base_choice_required")
+        candidates = stale["base_candidates"]
+        self.assertEqual(candidates["remote_sha"], next_tip)
+        result = submit(base_choice=dict(candidates, source="remote"))
+        conn, task, payload = self.stored(result)
+        try:
+            self.assertEqual(git(task_workspace.verify_plan_workspace(task, payload), "rev-parse", "HEAD"), next_tip)
+            self.assertEqual(core.delivery_of(task)["base_branch"], "dev")
+            self.assertEqual(submit(base_choice=dict(candidates, source="local"))["code"], "conflict")
+        finally:
+            conn.close()
+        self.assertEqual(before, (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"), git(repo, "write-tree")))
+
+    def test_offline_local_opt_in_and_retry_after_reconnect(self):
+        repo = self.repository()
+        remote = self.publish_fixture(repo)
+        policy = self.release_policy()
+        git(repo, "remote", "set-url", "origin", str(self.root / "offline"))
+        prompt = self.start()
+        self.assertEqual(prompt["code"], "plan_base_choice_required")
+        candidates = prompt["base_candidates"]
+        self.assertIsNone(candidates["remote_sha"])
+        item = dict(input_id=prompt["input_id"], base_choice=dict(candidates, source="local"))
+        result = self.call("start-plans", {"items": [item]})["results"][0]
+        conn, task, payload = self.stored(result)
+        try:
+            self.assertEqual(payload["delivery_head_sha"], git(repo, "rev-parse", "main"))
+        finally:
+            conn.close()
+        git(repo, "remote", "set-url", "origin", str(remote))
+        with self.assertRaisesRegex(git_delivery.GitDeliveryError, "已变化"):
+            git_delivery.manual_workspace_base(repo, policy, choice=item["base_choice"])
+        git(repo, "branch", "missing")
+        with self.assertRaisesRegex(git_delivery.GitDeliveryError, "不存在分支"):
+            git_delivery.manual_workspace_base(repo, dict(policy, delivery_base="missing"))
+        self.assertEqual(git_delivery.manual_workspace_base(repo, policy), ("main", candidates["local_sha"]))
+
+    def test_auto_intake_waits_for_local_ahead_and_resumes_pr_from_chosen_head(self):
+        repo = self.repository()
+        self.publish_fixture(repo)
+        self.release_policy(enabled=True, delivery_base="main")
+        git(repo, "commit", "--allow-empty", "-m", "unpublished work")
+        local = git(repo, "rev-parse", "main")
+        task_id = "autoplan0001"
+        self.fake.add_task(task_id, "fixture-project-feedback")
+        with mock.patch.object(automation_policy, "automation_preflight", return_value=[]):
+            summary = auto_intake.run_once(self.db_path)
+        self.assertEqual(summary["projects"][0]["skipped"], [
+            {"reason": "plan_base_choice_required", "task_id": task_id}])
+        with db.connect(self.db_path) as conn:
+            task = db.require_task(conn, task_id)
+            self.assertEqual(task["status"], "needs_user")
+            self.assertIsNone(db.active_request_for_key(conn, "plan:" + task_id))
+            self.assertFalse(core.delivery_of(task).get("branch"))
+            reservation = db.get_setting(conn, "task_branch_name:" + task_id)
+            self.assertTrue(branch_naming.matches(reservation["branch"], task_id))
+            db.update_task(conn, task_id, util.now_iso(), title="fix: Changed after intake")
+        prompt = self.start(task_id)
+        item = {"input_id": prompt["input_id"], "base_choice": dict(prompt["base_candidates"], source="local")}
+        result = self.call("start-plans", {"items": [item]})["results"][0]
+        conn, task, payload = self.stored(result)
+        try:
+            self.assertTrue(core.is_automation_managed(task) and core.is_pr_delivery(task))
+            self.assertIsNone(task["failure_code"])
+            self.assertEqual(core.automation_of(task)["plan_attempts"], 1)
+            self.assertEqual(payload["delivery_mode"], "pr")
+            self.assertEqual(payload["delivery_head_sha"], local)
+            self.assertEqual(core.delivery_of(task)["branch"], reservation["branch"])
+            self.assertEqual(cmd_dispatch._ensure_worktree(task, task_id, "run", conn),
+                             (Path(payload["plan_cwd"]), "branch"))
+        finally:
+            conn.close()
+
     def test_new_local_task_freezes_head_and_preserves_primary(self):
         repo = self.repository()
         before = (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"))
@@ -47,6 +185,8 @@ class TaskWorkspaceTest(KanpilotTestCase):
         conn, task, payload = self.stored(result)
         try:
             delivery = core.delivery_of(task)
+            self.assertTrue(branch_naming.matches(delivery["branch"], task["task_id"]))
+            self.assertTrue(delivery["branch"].startswith("feat/"))
             self.assertEqual(delivery["workspace_version"], 1)
             self.assertEqual(delivery["mode"], "manual")
             self.assertEqual(delivery["base_sha"], before[0])
@@ -108,7 +248,7 @@ class TaskWorkspaceTest(KanpilotTestCase):
         rejected = self.start()
         self.assertEqual(rejected["code"], "worktree_invalid")
         repo = self.repository()
-        git(repo, "branch", "kaneo/newlocaltask0002")
+        git(repo, "branch", branch_naming.new_branch("newlocaltask0002", {"title": "task newlocaltask0002"}))
         rejected = self.start("newlocaltask0002")
         self.assertEqual(rejected["code"], "worktree_invalid")
         conn = db.connect(self.db_path)

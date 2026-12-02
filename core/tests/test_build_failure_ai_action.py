@@ -98,6 +98,7 @@ class BuildFailureActionTest(BuildFailureFixture):
         assert value["source_pr_number"] == 7 and value["source_pr_url"] == self.pr["url"]
         assert value["head_sha"] == value["base_sha"] == self.target
         assert value["branch"] != self.branch and value["workflow_attempt"] == 1
+        assert value["branch"].startswith("fix/")
         assert before == snapshot()
         assert subprocess.run(["git", "-C", str(self.repo), "cat-file", "-e", self.target], capture_output=True).returncode != 0
         assert action.projection(self.conn, self.task(), self.ctx.now)["kind"] == "build_failure"
@@ -110,6 +111,8 @@ class BuildFailureActionTest(BuildFailureFixture):
         self.start(candidate)
         assert self.start(candidate)["already_started"]
         fix = core.review_repair_of(self.task())
+        assert fix["branch"] == candidate["branch"]
+        assert fix["branch"].endswith("-" + self.task_id + "-build-" + fix["action_id"][:16])
         assert fix["source_worktree_path"] == str(self.source_tree) and fix["source_head_sha"] == self.source_head
         assert fix["worktree_path"] != str(self.source_tree)
         assert "ghp_secretfixture" not in util.jdump(fix)
@@ -224,7 +227,8 @@ class BuildFailureActionTest(BuildFailureFixture):
     def test_dispatch_start_rechecks_remote_after_worktree_prepared(self):
         self.claim_action()
         git(self.repo, "push", "--force", "origin", self.base + ":refs/heads/main")
-        db.update_task(self.conn, self.task_id, self.now, status="submitting")
+        db.update_task(self.conn, self.task_id, self.now, status="submitting",
+                       transition_verified_at=self.now)
         process = Mock(wraps=subprocess)
         process.SubprocessError = subprocess.SubprocessError
         process.Popen.side_effect = AssertionError("worker must not start after base drift")
@@ -347,6 +351,7 @@ class BuildFailureActionTest(BuildFailureFixture):
             comments.append(dict(id="new-build-pr-comment", content=content)); return comments[-1]
         identity = dict(task_id=self.task_id, request_id=claimed["request_id"], run_id=claimed["run_id"], expected_execution_run_id=self.run)
         with patch.object(git_delivery, "github_repository", side_effect=lambda url, **kw: "owner/repo" if url == str(self.bare) else parser(url, **kw)), \
+             patch.object(gh_client, "require_pr_base_history"), \
              patch.object(gh_client, "pr_list", return_value=[]), patch.object(gh_client, "pr_create", return_value=new_pr) as create, \
              patch.object(remote, "find_marker_comment", side_effect=find), patch.object(remote, "post_comment", side_effect=post):
             result = self.call("delivery-publish", identity)

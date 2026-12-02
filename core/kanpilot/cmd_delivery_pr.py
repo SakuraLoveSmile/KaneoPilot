@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (bridge, constants, core, db, delivery_contract, gh_client,
+from . import (branch_naming, bridge, constants, core, db, delivery_contract, gh_client,
                git_delivery, pr_auto_merge, remote, runtime_operations, util)
 
 
@@ -362,6 +362,8 @@ def _failure(ctx, payload, task, delivery, failure):
                 code = "gh_unavailable"
             elif failure.code != "push_failed":
                 code = "delivery_commit_failed"
+        elif failure.kind == "unrelated_history":
+            code = "branch_diverged"
         elif failure.kind == "auth":
             code = "gh_not_logged_in"   # ladder 2 environmental
         elif failure.kind == "missing":
@@ -457,6 +459,8 @@ def _publish(ctx, payload, task, delivery, contract):
             pr = next((p for p in prs if p["state"] == "OPEN"), None)
             pr = pr or next((p for p in prs if p["state"] == "MERGED"), prs[0])
         else:
+            gh_client.require_pr_base_history(repo, delivery["base_branch"], pushed["pushed_sha"])
+            boundary()
             titles = {}
             for item in delivery.get("commits") or []:
                 sha = item.get("sha", "")
@@ -610,6 +614,10 @@ def _sync(ctx, payload, task, delivery, contract):
             intermediate = delivery_contract.verified_result(contract, fresh, payload, delivery,
                 {"outcome": "waiting", "message": "PR 已合并，等待交付收尾"})
             display["stage_results"] = dict(delivery.get("stage_results") or {}, sync=intermediate)
+            if (not delivery.get("merged_at") and not delivery.get("build_failure_action_id")
+                    and branch_naming.matches(delivery.get("branch"), task["task_id"])):
+                from . import merged_worktrees
+                display[merged_worktrees.KEY] = merged_worktrees.merge_identity(task, delivery, pr)
             core.update_delivery(ctx.conn, fresh, ctx.now_iso, merged_at=pr["mergedAt"],
                                  pr_state="MERGED", last_sync_at=ctx.now_iso, publish_failures=0,
                                  next_sync_at=util.plus_seconds(300, ctx.now), **display)

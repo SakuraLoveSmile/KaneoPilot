@@ -137,7 +137,10 @@ COMMANDS: dict[str, tuple[dict, Callable]] = {
         _automation_command("task_workspace", "cmd_repair_review_fix_workspace")),
     "set-config": ({"worktree_pool_size": (False, "int"), "workspace_id": (False, "str"),
                     "worktree_concurrency_limit": (False, "int"),
-                    "worktree_retention_days": (False, "int")}, cmd_config.cmd_set_config),
+                    "worktree_retention_days": (False, "int"),
+                    # kp-rt01：评审单轮上限（秒；null=恢复跟随执行端上限）。
+                    "review_timeout_seconds": (False, "int|null")},
+                   cmd_config.cmd_set_config),
     "worktree-relocate": (
         {"source_root": (True, "str"), "destination_root": (True, "str"),
          "backup_dir": (True, "str"), "operation_id": (True, "str"),
@@ -156,6 +159,9 @@ COMMANDS: dict[str, tuple[dict, Callable]] = {
     "worktree-retention": ({"days": (False, "int"), "dry_run": (False, "bool"),
                             "confirm": (False, "bool")},
                            _automation_command("worktree_retention", "cmd_worktree_retention")),
+    "close-merged-worktrees": ({"task_id": (True, "str"), "expected_head_sha": (True, "str"),
+                                "confirm": (False, "bool")},
+                               _automation_command("merged_worktrees", "cmd_close_merged_worktrees")),
     "worktree-config": ({"measure": (False, "bool")},
                         _automation_command("cmd_worktree", "cmd_worktree_config")),
     "worktree-layout-migrate": (
@@ -218,6 +224,9 @@ COMMANDS: dict[str, tuple[dict, Callable]] = {
     "delivery-commit": ({"task_id": (True, "str"), "request_id": (True, "str"), "run_id": (True, "str"), "expected_execution_run_id": (True, "str")}, _automation_command("cmd_delivery", "cmd_delivery_commit")),
     "delivery-publish": ({"task_id": (True, "str"), "request_id": (True, "str"), "run_id": (True, "str"), "expected_execution_run_id": (False, "str")}, _automation_command("cmd_delivery_pr", "cmd_delivery_publish")),
     "delivery-sync": ({"task_id": (True, "str"), "request_id": (True, "str"), "run_id": (True, "str"), "expected_execution_run_id": (False, "str")}, _automation_command("cmd_delivery_pr", "cmd_delivery_sync")),
+    # §5.27 任务详情的 PR 现场与检查，只读。
+    "get-delivery-status": ({"task_id": (True, "str"), "include_terminal_checks": (False, "bool")},
+                            _automation_command("delivery_status", "cmd_get_delivery_status")),
     # CLI-only：PR 头因目标分支前进而被更新（GitHub「Update branch」等）后显式重绑交付头。
     "rebind-delivery-head": (
         {"task_id": (True, "str"), "expected_head_sha": (True, "str"),
@@ -701,6 +710,7 @@ COMMANDS: dict[str, tuple[dict, Callable]] = {
         cmd_exec.cmd_record_goal_evaluation,
     ),
     # v1.6：执行端状态（App ExecutorScheduler 单飞判断与设置页显示）。
+    "desktop-status": ({}, cmd_read.cmd_desktop_status),
     "executor-status": ({"instance_id": (False, "str")}, cmd_config.cmd_executor_status),
     "executor-instance": ({"instance_id": (True, "str"), "action": (True, "str"),
                            "task_id": (False, "str"), "run_id": (False, "str"),
@@ -864,6 +874,8 @@ def _check_type(value: Any, kind: str, field: str) -> None:
         ok = value is None or isinstance(value, str)
     elif kind == "int":
         ok = isinstance(value, int) and not isinstance(value, bool)
+    elif kind == "int|null":
+        ok = value is None or (isinstance(value, int) and not isinstance(value, bool))
     elif kind == "bool":
         ok = isinstance(value, bool)
     elif kind == "dict":
@@ -929,6 +941,8 @@ def run(command: str, payload: Optional[dict], db_path: Path) -> dict:
     allow_upgrade = (command == "migrate")
     ctx = Context(db_path, allow_upgrade=allow_upgrade)
     try:
+        if command in {"overview", "list-tasks", "list-events", "desktop-status"}:
+            ctx.conn.execute("PRAGMA query_only=ON")
         # Check inside each write transaction as well as before a mutating
         # command, so a task cannot be replanned/overridden during its checks.
         if command not in {"run-verification-checks", "check-execution-status"} and not command.startswith(("get-", "list-", "session-")):

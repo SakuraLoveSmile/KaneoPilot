@@ -10,6 +10,7 @@ import re
 from types import SimpleNamespace
 from pathlib import Path
 
+from . import branch_naming, worktree_pool
 from . import bridge, constants, core, db, git_delivery, planfile, remote, review_snapshot, round_store, util
 
 
@@ -109,7 +110,7 @@ def _files_and_execution(ctx, task, value):
         _raw, files[str(directory / name)] = _read(directory / name)
     job = json.loads(_read(directory / "job.json")[0])
     _execution_job_identity(ctx.conn, task, value, row, job, directory, files)
-    meta, plan, path = planfile.load_plan(task["plan_path"], task["task_id"])
+    meta, plan, path = planfile.load_plan(task["plan_path"], task["task_id"], repository=task["repository"])
     util.require(util.sha256_bytes(plan) == value["plan_sha256"]
                  and all(meta.get(k) == task[k] for k in ("repository", "project_id", "requirements_sha256")),
                  "原计划文件或需求身份已变化", "conflict")
@@ -247,18 +248,24 @@ def _owned_workspace(ctx, task, value, prepared):
         return dict(delivery, workspace_version=1, head_sha=prepared["frozen"]["head"])
     util.require(git_delivery._value(["rev-parse", "--abbrev-ref", "HEAD"], prepared["source"]) == "HEAD",
                  "历史成果不是 detached 工作树，须先人工核验归属", "conflict")
-    root = constants.worktrees_root(db.get_setting(ctx.conn, "worktrees_root") or None).expanduser().resolve()
+    root = worktree_pool.project_root(ctx.conn, task["repository"], task["task_id"]).expanduser().resolve()
     task_id = task["task_id"]
     git_delivery._local_task_id(task_id)
     key = "review_repair_preparing:" + task_id
-    branch = constants.DELIVERY_BRANCH_PREFIX + task_id
+    intent = db.get_setting(ctx.conn, key)
+    if intent is None:
+        branch = branch_naming.new_branch(task_id, task, kind="fix", created_at=ctx.now_iso)
+    else:
+        util.require(isinstance(intent, dict) and isinstance(intent.get("delivery"), dict),
+                     "恢复中的工作区意图无效", "conflict")
+        branch = intent["delivery"].get("branch")
+    util.require(branch_naming.matches(branch, task_id), "恢复中的分支任务编号不符", "conflict")
     target = root / task_id / "run"
     identity = {"mode": "manual", "workspace_version": 1, "branch": branch,
                 "worktree_path": str(target), "base_branch": git_delivery._value(["rev-parse", "--abbrev-ref", "HEAD"], task["repository"]),
                 "base_sha": prepared["frozen"]["head"], "head_sha": prepared["frozen"]["head"]}
     expected = {"repository": task["repository"], "resolution_id": value["id"],
                 "source_sha256": prepared["source_sha256"], "delivery": identity}
-    intent = db.get_setting(ctx.conn, key)
     if intent is None:
         refs = git_delivery._value(["for-each-ref", "--format=%(refname)",
                                    "refs/heads/" + branch, "refs/remotes/origin/" + branch], task["repository"])
@@ -279,7 +286,7 @@ def _owned_workspace(ctx, task, value, prepared):
             git_delivery._git(["worktree", "add", str(target), branch], task["repository"], 60)
         else:
             created = git_delivery.prepare_local_branch_worktree(task["repository"], task_id, worktrees_root=root,
-                base_sha=identity["head_sha"], base_branch=identity["base_branch"])
+                base_sha=identity["head_sha"], base_branch=identity["base_branch"], branch=branch)
             util.require(created == identity, "恢复工作区登记不符", "conflict")
     git_delivery.verify_branch_worktree(dict(identity, repository=task["repository"]), require_clean=False,
                                        expected_head=identity["head_sha"])

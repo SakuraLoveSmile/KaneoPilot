@@ -136,11 +136,12 @@ struct KaneoPilotApp: App {
         .windowResizability(.automatic)
         .commands {
             CommandGroup(after: .sidebar) {
-                Button("刷新") { Task { await model.refreshAll() } }
+                Button("刷新") { Task { await model.refreshEverythingVisible() } }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.busy)
             }
         }
         MenuBarExtra("需要你 \(model.attentionCount)", systemImage: "arrow.triangle.branch") { MenuBarView().environmentObject(model) }
+            .menuBarExtraStyle(.window)
     }
 }

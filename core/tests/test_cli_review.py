@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -175,6 +176,9 @@ def test_run_stage_records_cost_before_settlement(runner_scene, tmp_path, monkey
     assert conn.execute('SELECT state FROM worktree_slots WHERE path=?',
                         (str(seen[0][1]),)).fetchone()['state'] == 'free'
     assert 'kp_task' not in seen[0][2]
+    # CLI 后端只下发 JSON 契约，不能同时要求「不要输出 JSON」的分段文本。
+    assert '<<<KANPILOT_REVIEW_V1>>>' not in seen[0][2]
+    assert '"conclusion"' in seen[0][2]
     commands = [cmd for cmd, _ in calls]
     assert commands.index('record-cost') < commands.index('report')
     cost = next(p for c, p in calls if c == 'record-cost')
@@ -362,3 +366,317 @@ def test_codex_error_events_never_accept_success_json(tmp_path, event):
                                   timeout=2, log_path=tmp_path / 'raw.jsonl', out_path=output)
     assert result['is_error']
     assert result['structured_output'] is None
+
+
+TEXT_FRAME = ('<<<KANPILOT_REVIEW_V1>>>\nconclusion: pass\npriority: no-priority\n'
+              '<<<REPORT>>>\n通过；已核对证据\n<<<FIX_TITLE>>>\n<<<FIX_DESCRIPTION>>>\n'
+              '<<<END_KANPILOT_REVIEW_V1>>>')
+
+
+def _run_codex_with_final(tmp_path, text, name='final.py'):
+    output = tmp_path / 'out.txt'
+    script = tmp_path / name
+    script.write_text('import json\nfrom pathlib import Path\n'
+                      f'Path({str(output)!r}).write_text({text!r})\n'
+                      'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    return cli_review.run_codex([sys.executable, str(script)], prompt='', cwd=tmp_path, env={},
+                                timeout=5, log_path=tmp_path / 'raw.jsonl', out_path=output)
+
+
+def test_codex_accepts_review_text_frame_when_schema_not_enforced(tmp_path):
+    """第三方服务商不执行 --output-schema 时，合法 review_text_v1 帧仍可结算。
+
+    真实案例：Magpie 网关下的 deepseek-v4.1-flash 给出结论 pass 的分段文本，
+    last-message.txt 不是 JSON，被判「缺少有效最终 JSON」→ review_blocked。
+    """
+    result = _run_codex_with_final(tmp_path, TEXT_FRAME)
+    assert result['is_error'] is False
+    assert result['result_format'] == 'review_text_v1'
+    assert review_settle.validate_result(result['structured_output']) == RESULT
+
+
+def test_codex_unframed_prose_still_blocks(tmp_path):
+    result = _run_codex_with_final(tmp_path, '结论：通过。未发现代码缺陷。')
+    assert result['is_error'] is True
+    assert '缺少有效最终 JSON' in result['error']
+
+
+def _run_codex_without_final(tmp_path, name='nofinal.py'):
+    script = tmp_path / name
+    script.write_text('import json\n'
+                      'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    return cli_review.run_codex([sys.executable, str(script)], prompt='', cwd=tmp_path, env={},
+                                timeout=5, log_path=tmp_path / 'raw.jsonl',
+                                out_path=tmp_path / 'missing.txt')
+
+
+def test_codex_missing_final_message_has_distinct_reason(tmp_path):
+    """退出码 0 且没写出最终消息：报「未写出最终消息」，不再只丢 json char 0。"""
+    result = _run_codex_without_final(tmp_path)
+    assert result['is_error'] is True
+    assert '未写出最终消息' in result['error']
+    assert 'char 0' not in result['error']
+
+
+def test_codex_empty_final_message_has_distinct_reason(tmp_path):
+    """最终消息为空文件：明确「最终消息为空」，与格式不符分开诊断。"""
+    result = _run_codex_with_final(tmp_path, '  \n', name='empty.py')
+    assert result['is_error'] is True
+    assert '最终消息为空' in result['error']
+
+
+def test_codex_unframed_prose_reports_message_head(tmp_path):
+    """非 JSON 也非合法分段：保留阻塞文案，并附最终消息开头便于定位。"""
+    result = _run_codex_with_final(tmp_path, '结论：通过。未发现代码缺陷。', name='prose.py')
+    assert result['is_error'] is True
+    assert '缺少有效最终 JSON' in result['error']
+    assert '最终消息开头：结论：通过' in result['error']
+
+
+def test_codex_misspelled_text_frame_still_blocks_with_head(tmp_path):
+    """首尾标记错拼（KANEPILOT）不得猜改接收，但摘要要让错拼一眼可见。
+
+    真实案例：job 934cf0ec 的分段结果把 KANPILOT 写成 KANEPILOT，结论虽为 pass
+    仍必须拒收；旧文案只有 char 0，看不出是标记错拼。
+    """
+    typo = TEXT_FRAME.replace('KANPILOT', 'KANEPILOT')
+    result = _run_codex_with_final(tmp_path, typo, name='typo.py')
+    assert result['is_error'] is True
+    assert '缺少有效最终 JSON' in result['error']
+    assert '最终消息开头：<<<KANEPILOT_REVIEW_V1>>>' in result['error']
+
+
+def test_codex_non_utf8_final_message_blocks_instead_of_crashing(tmp_path):
+    """半截写入或异常编码：按失败归档，不让 UnicodeDecodeError 变成 internal。"""
+    output = tmp_path / 'binary.txt'
+    script = tmp_path / 'binary.py'
+    script.write_text('import json\nfrom pathlib import Path\n'
+                      f'Path({str(output)!r}).write_bytes(b"\\xff\\xfe\\x00bad bytes")\n'
+                      'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    result = cli_review.run_codex([sys.executable, str(script)], prompt='', cwd=tmp_path,
+                                  env={}, timeout=5, log_path=tmp_path / 'raw.jsonl',
+                                  out_path=output)
+    assert result['is_error'] is True
+    assert '不是 UTF-8 文本' in result['error']
+
+
+def test_codex_prose_head_is_redacted_and_bounded(tmp_path):
+    """摘要不得泄露凭据或把整段答复写进失败原因。"""
+    script = tmp_path / 'secret.py'
+    output = tmp_path / 'secret.txt'
+    secret = 'sk-live-0123456789abcdef'
+    prose = '结论：通过 Authorization: Bearer ' + secret + ' ' + ('细节 ' * 200)
+    script.write_text('import json\nfrom pathlib import Path\n'
+                      f'Path({str(output)!r}).write_text({prose!r})\n'
+                      'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    result = cli_review.run_codex([sys.executable, str(script)], prompt='', cwd=tmp_path,
+                                  env={'KANPILOT_TEST_TOKEN': secret}, timeout=5,
+                                  log_path=tmp_path / 'raw.jsonl', out_path=output)
+    assert result['is_error'] is True
+    assert secret not in result['error']
+    assert '最终消息开头' in result['error']
+    assert len(result['error']) < 700
+
+
+def test_cli_instruction_sends_json_frame_only():
+    facts = {'task': {'project_name': 'fixture'}}
+    job = {'task_id': 't1', 'request_id': 'r1', 'run_id': 'rv1', 'execution_run_id': 'e1'}
+    kwargs = dict(job=job, review_root=Path('/review'), materials={'files': {}}, facts=facts)
+    text = review.review_instruction('prompt', output_format=review.OUTPUT_FORMAT_JSON, **kwargs)
+    assert '<<<KANPILOT_REVIEW_V1>>>' not in text
+    assert '不要输出 JSON' not in text
+    assert '"conclusion"' in text
+    plus = review.review_instruction('prompt', **kwargs)
+    assert '<<<KANPILOT_REVIEW_V1>>>' in plus
+    with pytest.raises(ValueError):
+        review.review_instruction('prompt', output_format='yaml', **kwargs)
+
+
+def test_run_stage_keeps_text_frame_source_in_job(runner_scene, tmp_path, monkeypatch):
+    conn, task, calls = runner_scene
+    monkeypatch.setattr(review_config, 'snapshot',
+                        lambda _conn: {'backend': 'codex', 'model': 'm', 'reasoning_effort': 'high'})
+
+    def process(argv, **kwargs):
+        return {'is_error': False, 'structured_output': RESULT, 'total_cost_usd': None,
+                'result_format': 'review_text_v1',
+                'result_normalizations': ['removed_text_frame_commentary']}
+
+    monkeypatch.setattr(cli_review, 'run_codex', process)
+    code = cli_review.run_stage('review', conn=conn, db_path=tmp_path / 'isolated.db', timeout=3,
+                                log_path=tmp_path / 'review.log', record_run=lambda **kwargs: None)
+    assert code == 0
+    jobs = list((tmp_path / 'support' / 'executor-sessions' / 'review').glob('*/job.json'))
+    assert len(jobs) == 1
+    job = json.loads(jobs[0].read_text())
+    assert job['result_format'] == 'review_text_v1'
+    assert job['result_normalizations'] == ['removed_text_frame_commentary']
+
+
+CRASH = {"is_error": True, "error": "Codex Review 失败（退出码 101）",
+         "exit_code": 101, "structured_output": None}
+SUCCESS = {"is_error": False, "exit_code": 0, "structured_output": RESULT,
+           "total_cost_usd": None}
+
+
+def _review_job(tmp_path):
+    jobs = list((tmp_path / "support" / "executor-sessions" / "review").glob("*/job.json"))
+    assert len(jobs) == 1
+    return json.loads(jobs[0].read_text())
+
+
+def test_runner_crash_retries_once_and_settles(runner_scene, tmp_path, monkeypatch):
+    """运行器崩溃（101 + 没有最终消息）不是评审结论：自动重试一次后正常结算。
+
+    真实案例：2026-11-27 MediaPlayer 任务两次 Review 都因 codex 进程 panic
+    （退出码 101）结束，`last-message.txt` 为 0 字节，任务被打成「Review 受阻」。
+    """
+    conn, task, calls = runner_scene
+    monkeypatch.setattr(review_config, "snapshot", lambda _conn: {
+        "backend": "codex", "model": "m", "reasoning_effort": "high"})
+    seen = []
+    def process(argv, **kwargs):
+        seen.append({"argv": argv, "cwd": kwargs["cwd"], "out": str(kwargs["out_path"])})
+        return CRASH if len(seen) == 1 else SUCCESS
+    monkeypatch.setattr(cli_review, "run_codex", process)
+    code = cli_review.run_stage("review", conn=conn, db_path=tmp_path / "isolated.db", timeout=3,
+                                log_path=tmp_path / "review.log", record_run=lambda **kwargs: None)
+    assert code == 0
+    assert len(seen) == 2
+    # 重试沿用同一工作根，第二次写独立输出文件，不覆盖首次证据。
+    assert seen[0]["cwd"] == seen[1]["cwd"]
+    assert seen[1]["out"].endswith("last-message-attempt2.txt")
+    assert seen[0]["out"] != seen[1]["out"]
+    job = _review_job(tmp_path)
+    assert [item["exit_code"] for item in job["runner_retries"]] == [101]
+    events = list((tmp_path / "support" / "executor-sessions" / "review").glob("*/events.jsonl"))
+    assert len(events) == 1
+    assert "自动重试" in events[0].read_text()
+    commands = [cmd for cmd, _ in calls]
+    assert "register-review" in commands
+
+
+def test_runner_crash_twice_stays_blocked_and_counts_retry(runner_scene, tmp_path, monkeypatch):
+    """两次都崩溃：仍然 review_blocked，失败原因写明已重试，证据保留两次尝试。"""
+    conn, task, calls = runner_scene
+    monkeypatch.setattr(review_config, "snapshot", lambda _conn: {
+        "backend": "codex", "model": "m", "reasoning_effort": "high"})
+    seen = []
+    def process(argv, **kwargs):
+        seen.append(str(kwargs["out_path"]))
+        return dict(CRASH)
+    monkeypatch.setattr(cli_review, "run_codex", process)
+    code = cli_review.run_stage("review", conn=conn, db_path=tmp_path / "isolated.db", timeout=3,
+                                log_path=tmp_path / "review.log", record_run=lambda **kwargs: None)
+    assert code == 1
+    assert len(seen) == 2
+    job = _review_job(tmp_path)
+    assert [item["exit_code"] for item in job["runner_retries"]] == [101, 101]
+    assert "已自动重试 1 次" in job["detail"]
+    commands = [cmd for cmd, _ in calls]
+    assert "register-review" not in commands
+    report = next(payload for cmd, payload in calls if cmd == "report")
+    assert report["outcome"] == "needs_user"
+    assert "已自动重试 1 次" in report["note"]
+
+
+def test_review_timeout_is_not_retried(runner_scene, tmp_path, monkeypatch):
+    """超时不是运行器崩溃：保持一次尝试就转人工，不自动重发模型调用。"""
+    conn, task, _calls = runner_scene
+    monkeypatch.setattr(review_config, "snapshot", lambda _conn: {
+        "backend": "codex", "model": "m", "reasoning_effort": "high"})
+    seen = []
+    def process(argv, **kwargs):
+        seen.append(str(kwargs["out_path"]))
+        return {"is_error": True, "error": "Codex Review 超时", "exit_code": None,
+                "structured_output": None}
+    monkeypatch.setattr(cli_review, "run_codex", process)
+    code = cli_review.run_stage("review", conn=conn, db_path=tmp_path / "isolated.db", timeout=3,
+                                log_path=tmp_path / "review.log", record_run=lambda **kwargs: None)
+    assert code == 1
+    assert len(seen) == 1
+    job = _review_job(tmp_path)
+    assert "runner_retries" not in job
+
+
+
+def test_codex_stdout_is_a_regular_file_not_a_pipe(tmp_path):
+    """codex 会自己把 stdout 设成 O_NONBLOCK：只有普通文件的写入不会 EAGAIN。
+
+    实测（2026-11-27）：`codex exec` 启动后 fd 1 为 `flags=65541`（含
+    O_NONBLOCK），而 npm 的 node 壳留下的是阻塞写；管道缓冲被 40–65 KB 的
+    单行事件写满时 Rust 的 print! 直接 panic（退出码 101）。
+    """
+    output = tmp_path / "out.json"
+    observed = tmp_path / "mode.txt"
+    script = tmp_path / "mode.py"
+    script.write_text(
+        "import json, os, stat\n"
+        "from pathlib import Path\n"
+        f"Path({str(observed)!r}).write_text(str(bool(stat.S_ISREG(os.fstat(1).st_mode))))\n"
+        f"Path({str(output)!r}).write_text({json.dumps(RESULT)!r})\n"
+        'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    result = cli_review.run_codex([sys.executable, str(script)], prompt="", cwd=tmp_path,
+                                  env={}, timeout=5, log_path=tmp_path / "raw.jsonl",
+                                  out_path=output)
+    assert result["is_error"] is False
+    assert observed.read_text() == "True"
+
+
+def test_codex_streams_large_single_event_without_loss(tmp_path):
+    """真实 Review 的 40–65 KB 单行事件必须完整接收，不能靠管道缓冲赌运气。"""
+    output = tmp_path / "out.json"
+    script = tmp_path / "big.py"
+    script.write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        f"Path({str(output)!r}).write_text({json.dumps(RESULT)!r})\n"
+        "print(json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution',"
+        " 'aggregated_output': 'x' * 200000}}), flush=True)\n"
+        'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    stream_log = tmp_path / "raw.jsonl"
+    result = cli_review.run_codex([sys.executable, str(script)], prompt="", cwd=tmp_path,
+                                  env={}, timeout=10, log_path=stream_log, out_path=output)
+    assert result["is_error"] is False
+    assert result["structured_output"] == RESULT
+    assert "command_execution" in stream_log.read_text()
+    assert len(stream_log.read_text()) > 200000
+
+
+def test_codex_timeout_still_terminates_with_file_transport(tmp_path):
+    """换成文件流后超时仍要立刻杀进程、保留原因，不能改成等到进程自然退出。"""
+    script = tmp_path / "slow.py"
+    script.write_text("import time\ntime.sleep(30)\n")
+    started = time.monotonic()
+    result = cli_review.run_codex([sys.executable, str(script)], prompt="", cwd=tmp_path,
+                                  env={}, timeout=1, log_path=tmp_path / "raw.jsonl",
+                                  out_path=tmp_path / "missing.json")
+    assert time.monotonic() - started < 20
+    assert result["is_error"] is True
+    assert "超时" in result["error"]
+
+
+
+def test_codex_nonblocking_stdout_child_still_completes(tmp_path):
+    """复现真实崩溃形态：子进程自己把 stdout 设成 O_NONBLOCK 后写大事件。
+
+    管道传输时这条写入会拿到 EAGAIN（codex 侧 panic、退出码 101）；换成普通
+    文件后同样的写入必然成功，评审不会因为「一次性写出 65 KB」被打断。
+    """
+    output = tmp_path / "out.json"
+    script = tmp_path / "nonblock.py"
+    script.write_text(
+        "import fcntl, json, os\n"
+        "from pathlib import Path\n"
+        "flags = fcntl.fcntl(1, fcntl.F_GETFL)\n"
+        "fcntl.fcntl(1, fcntl.F_SETFL, flags | os.O_NONBLOCK)\n"
+        f"Path({str(output)!r}).write_text({json.dumps(RESULT)!r})\n"
+        "print(json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution',"
+        " 'aggregated_output': 'x' * 200000}}), flush=True)\n"
+        'print(json.dumps({"type": "turn.completed"}), flush=True)\n')
+    result = cli_review.run_codex([sys.executable, str(script)], prompt="", cwd=tmp_path,
+                                  env={}, timeout=10, log_path=tmp_path / "raw.jsonl",
+                                  out_path=output)
+    assert result["is_error"] is False
+    assert result["structured_output"] == RESULT
+

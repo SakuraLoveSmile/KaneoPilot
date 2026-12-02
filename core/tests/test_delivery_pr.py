@@ -67,7 +67,7 @@ class DeliveryPR(KanpilotTestCase):
         real_git = git_delivery._git
         for module, name, result in ((git_delivery, "_git", real_git),
             (gh_client, "pr_list", [self.pr()]),
-            (gh_client, "pr_create", self.pr()), (gh_client, "pr_view", self.pr()),
+            (gh_client, "require_pr_base_history", None), (gh_client, "pr_create", self.pr()), (gh_client, "pr_view", self.pr()),
             (remote, "get_client", object()), (remote, "get_task", {"task": {"status": "in-review"}}),
             (remote, "find_marker_comment", lambda *_: self.comments[0] if self.comments else None),
             (remote, "post_comment", self.post)):
@@ -120,6 +120,20 @@ class DeliveryPR(KanpilotTestCase):
         with patch.object(gh_client, "pr_list", side_effect=self.outside("pr_list", [self.pr("CLOSED")])):
             self.assertEqual(self.publish_delivery()["failure_code"], "pr_closed")
         self.assertEqual(self.task()["status"], "needs_user")
+        self.assertFalse(self.posts)
+
+    def test_unrelated_remote_base_blocks_before_create_receipt(self):
+        with patch.object(gh_client, "pr_list", return_value=[]), patch.object(
+                gh_client, "require_pr_base_history", side_effect=gh_client.GhError(
+                    "unrelated_history", "与远端目标分支 main 没有共同祖先")) as compare, patch.object(
+                gh_client, "pr_create") as create:
+            result = self.publish_delivery()
+        compare.assert_called_once_with("owner/repo", "main", self.delivery["head_sha"])
+        create.assert_not_called()
+        self.assertEqual(result["failure_code"], "branch_diverged")
+        self.assertIn("没有共同祖先", self.task()["failure_reason"])
+        self.assertIsNone(self.ctx.conn.execute(
+            "SELECT 1 FROM runtime_operations WHERE tool='github_pr_create'").fetchone())
         self.assertFalse(self.posts)
 
     def test_create_body_title_and_crash_comment_recovery(self):
@@ -263,6 +277,17 @@ class DeliveryPR(KanpilotTestCase):
         self.assertEqual(self.task()["status"], "in_review")
         self.assertEqual(core.delivery_of(self.task())["merged_at"], self.pr("MERGED")["mergedAt"])
         self.assertEqual(self.ctx.conn.execute("SELECT count(*) FROM events WHERE kind='pr_merged'").fetchone()[0], 1)
+
+    def test_merged_standard_branch_enrolls_registered_worktree_for_closeout(self):
+        name = "fix/20261202-task1234-login-timeout"
+        git(self.delivery["worktree_path"], "branch", "-m", name)
+        self.update(branch=name, pr_number=7, pushed_sha=self.delivery["head_sha"])
+        pr = self.pr("MERGED", headRefName=name)
+        with patch.object(gh_client, "pr_view", return_value=pr):
+            self.assertEqual(self.sync()["outcome"], "merged")
+        receipt = core.delivery_of(self.task())["local_worktree_closeout"]
+        self.assertEqual(receipt["branch"], name)
+        self.assertEqual(receipt["path"], self.delivery["worktree_path"])
 
     def test_sync_kaneo_done_skips_gh(self):
         self.update(pr_number=7, pushed_sha=self.delivery["head_sha"])

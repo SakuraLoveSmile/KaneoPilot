@@ -285,7 +285,7 @@ def _plan(conn, source, destination):
     slots = [dict(r) for r in conn.execute("SELECT * FROM worktree_slots ORDER BY slot_id")]
     for slot in slots:
         _require(slot["worktrees_root"] == str(source) and _under(Path(slot["path"]), source), "槽位不属于当前唯一管理根")
-        worktree_pool._validate(slot)
+        worktree_pool._validate(slot, conn=conn)
     changes = _lease_changes(conn, slots, source, destination)
     _offline(conn, source, slots)
     signature = {"source_root": str(source), "destination_root": str(destination), "inventory": inventory,
@@ -394,7 +394,7 @@ def cmd_worktree_relocate(ctx, payload):
         current = _inventory(destination)
         _require(_json_sha(current) == result["inventory_sha256"], "完成后目录内容或 Git 身份已变化，未重做迁移")
         for slot in ctx.conn.execute("SELECT * FROM worktree_slots"):
-            worktree_pool._validate(slot)
+            worktree_pool._validate(slot, conn=ctx.conn)
         return {**result, "replayed": True}
     source = _absolute(str(source), "source_root")
     plan = _plan(ctx.conn, source, destination)
@@ -465,7 +465,7 @@ def cmd_worktree_relocate(ctx, payload):
             ctx.conn.execute("UPDATE requests SET payload_json=? WHERE request_id=?", (change["request_after"], change["request_id"]))
         db.set_setting(ctx.conn, "worktrees_root", str(destination))
         for slot in ctx.conn.execute("SELECT * FROM worktree_slots"):
-            worktree_pool._validate(slot)
+            worktree_pool._validate(slot, conn=ctx.conn)
         worktree_pool._projection(ctx.conn)
         result = {**response, "status": "relocated", "dry_run": False,
                   "compatibility_alias": str(source), "inventory_sha256": _json_sha(after)}

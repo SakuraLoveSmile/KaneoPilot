@@ -25,7 +25,7 @@
 - 无请求立即结束；不轮询刷屏。
 - 远端 Kaneo 写只能经核心命令（`dispatch-begin-send`、`advance-task`、`create-review-fix`、`delivery-publish`、`delivery-sync`）；批量远端读取经 bridge。
 - 派发证据字段全部来自 context/协议事件观察；不推测、不修饰。
-- 关闭/中断不意味着操作结束：已 claimed 请求由租约派生失联，人工 resolve 才释放。
+- 关闭/中断不意味着操作结束：未被确定失败命令收尾的 claimed 请求由租约派生失联，人工 resolve 才释放；begin-send 的确定失败须在同一事务内关闭请求/attempt，不能用 early return 留下 claimed。
 - 暂停只影响新领取；执行端不得因全局暂停中止已 running 的轮次。
 
 ## 旧调度循环（ExecutorScheduler，仅历史兼容）
@@ -35,7 +35,7 @@
 - 四个执行端（plan/dispatch/monitor/review/delivery）由 **KaneoPilot App 内置 ExecutorScheduler** 拉起：定时器按错开分钟触发（plan 0/15/30/45、dispatch 4/19/34/49、monitor 8/23/38/53、review 12/27/42/57、delivery 按 `next_sync_at` 动态）。
 - 每次触发：`executor-status` 查单飞（该 stage `running` 非空则跳过）→ `python3 -m kanpilot.executor_runner --stage <stage>`（`python3` 为简写：App 内是内置解释器，见 protocol §1；core 根为 cwd；PATH 注入 `~/.npm-global/bin`）。
 - **常驻菜单栏**：关窗后继续调度，登录项可启用；退出 App 停止调度与本实例 MCP 服务，但不结束 Plus 会话。
-- executor_runner 职责：渲染 `core/executor_prompts/<stage>.md`（`{PREAMBLE}` 展开、路径占位符替换；核心命令写成 `{PYTHON} {KANPILOT} <command>`，`{PYTHON}` 是核心自己的 `sys.executable`（shell 引用），不依赖执行端 shell 的 `PATH` 里有哪个 `python3`；`sys.executable` 为空时渲染失败，不猜解释器）→ 拉起 `pi -p --mode json --session-dir <app_support>/executor-sessions/<stage>/ --no-extensions --no-context-files --no-skills` → 事件流落 `<app_support>/executor-logs/<stage>-<ts>.log` → 超时（settings `executor_timeout_seconds`，缺省 1800s）终止进程组。
+- executor_runner 职责：渲染 `core/executor_prompts/<stage>.md`（`{PREAMBLE}` 展开、路径占位符替换；核心命令写成 `{PYTHON} {KANPILOT} <command>`，`{PYTHON}` 是核心自己的 `sys.executable`（shell 引用），不依赖执行端 shell 的 `PATH` 里有哪个 `python3`；`sys.executable` 为空时渲染失败，不猜解释器）→ 拉起 `pi -p --mode json --session-dir <app_support>/executor-sessions/<stage>/ --no-extensions --no-context-files --no-skills` → 事件流落 `<app_support>/executor-logs/<stage>-<ts>.log` → 超时（settings `executor_timeout_seconds`，缺省 1800s；review 阶段优先 `review_timeout_seconds`，未设置时回退执行端上限，见 kp-rt01）终止进程组。
 - runner 自己把运行记录写 `settings.executor_runs[stage]`（`pid/started_at/log/exit_code/finished_at`）——`executor-status` 读取的唯一数据源。
 - `executor-status {}` → `{"stages": {"<stage>": {"running": <entry>|null, "last": <entry>|null}}}`；`running` = entry.pid 存活探测通过。
 
@@ -338,7 +338,12 @@ claude -p --output-format stream-json --verbose --restricted --tools Read,Grep,G
 - 复用 claude_cli 和 codex_planner 的 `launcher_argv`/`child_env`/`map_event`；Codex 使用只读沙箱，cwd 为 Review 快照。
 - 两者共用新 prompt `review_cli.md`。
 - Codex 成本记为 null（source=codex），token 数只写日志。
+- **单轮上限可配（kp-rt01，2026-11-26）**：CLI Review 与 Plus Review 共用 `settings.review_timeout_seconds`（300–14400 秒；空=回退 `executor_timeout_seconds`，缺省 1800s），由 `executor_runner._review_timeout_seconds` 单点解析，dispatch/monitor/delivery 不受影响；`set-config` 写入、`overview.settings` 只读暴露、设置页「后台与引擎」以分钟步进即时保存。超时仍是 fail-closed：进程组终止、最终 JSON 缺失即 `review_blocked`，不保存部分结论、重试从零重跑。理由：真实长评审（2026-11-26，任务 `woxb5p5ne8f0e1656fb0y9jq`）两次都在 1800s 上限被终止，30 分钟对 Flutter/媒体类 diff 的深度评审不足，且此前的超时没有任何入口可调。
+- **提示词收敛（kp-rt01）**：`review_cli.md` 明确第三方依赖/框架/SDK 的实现细节只作背景，不逐行核对、不读取其安装目录或缓存源码，避免把单轮预算耗在无界上下文探索上。
 - **瞬时错误与成功终态（2026-11-13）**：Codex 事件流先报 `error`/`turn.failed`、之后自行重连并发出 `turn.completed` 时，按最终结果处理——退出码 0 且 `last-message.txt` 是合法结构化结果即接受，`recovered_error_events` 记数量留证；成功终态之后才出现的错误、或从未出现成功终态，仍 fail-closed 判失败。理由：真实 Review 出现 `Reconnecting... waiting for network` 后仍产出完整 JSON 且退出码 0，却被丢弃成「Codex Review 失败（退出码 0）」。
+- **stdout 落地与运行器崩溃重试（kp-cx01，2026-11-27）**：Codex CLI 会把自身 stdout 设为 `O_NONBLOCK`（实测：`codex exec` 启动后 fd 1 为 `flags=65541`；npm 的 node 壳本身留下的是阻塞写，与本问题无关）。管道缓冲（macOS 约 16 KB）被一条大事件写满时，Rust 的 `print!` 拿到 EAGAIN 直接 panic——退出码 101、`last-message.txt` 为空、事件流没有 `turn.completed`。因此 `cli_review.run_codex` 不再把 codex 的 stdout 接到管道：stdout/stderr 落到调用目录的临时 `*.stdout` 普通文件，父进程每 0.25 秒增量读取并按行解析事件（普通文件忽略 `O_NONBLOCK`，同样的写入不会失败）；该临时文件在收尾时删除，落盘证据仍只有按既有规则脱敏后的 `*.jsonl`，超时、残行与进程退出前未换行的输出按原规则收尾并留证。
+- **运行器崩溃自动重试一次（kp-cx01）**：同时满足「后端 codex + 本轮没有结构化结果 + 退出码 101」即判定为运行器崩溃（不是评审结论），在同一请求、同一只读快照与材料上重跑一次；第二次写 `codex-attempt2.jsonl` 与 `last-message-attempt2.txt`，不覆盖首次证据，`job.runner_retries` 与事件流留证。仍崩溃才 `review_blocked`，失败原因追加「已自动重试 N 次」。超时、格式不符、模型自报失败、租约失效、非 codex 后端一律不重试（保持一次尝试即 fail-closed）；执行/规划阶段仍不自动重试（§5.31）。理由：2026-11-26/27 三次真实 Review 因 codex 进程 panic（101）结束、`last-message.txt` 为 0 字节，被打成「Review 受阻」，实际是运行器故障而非评审结论。
+- **输出帧与兼容解析（2026-11-23，KP-REV01）**：`review_cli.md` 的 JSON 结果是契约；`review_instruction` 对 CLI 后端传 `output_format="json"`，只给 JSON 段要求，不追加 Plus 的 review_text_v1 帧。Codex `last-message.txt` 解析 JSON 失败时，用同一 `pi_desktop_review._text_result` 严格解析合法分段帧并记 `job.result_format=review_text_v1`（`result_normalizations` 同 Plus）；其余仍报「Codex Review 缺少有效最终 JSON」。失败原因同时区分「未写出最终消息」「最终消息为空」与格式不符（附脱敏、截断到 240 字符的消息开头），三种都是 review_blocked，不再只显示 `char 0`。理由：经 Magpie 网关接入的第三方模型不执行 `--output-schema`，按旧提示输出分段文本，把结论为 pass 的评审判成格式失败（2026-11-23 MediaPlayer 实例）。
 
 **交付任务的 Review 材料：**
 
@@ -378,7 +383,7 @@ diff 超过 400KB 时只附 `--stat`，并注明「请在只读工作树中查�
     "last_skip": {"reason": "budget", "at": "..."}
   },
   "delivery": {
-    "mode": "pr", "branch": "kaneo/<id>", "worktree_path": "...",
+    "mode": "pr", "branch": "fix/20261202-task1234-login-timeout", "worktree_path": "...",
     "base_branch": "main", "base_sha": "...", "head_sha": "...",
     "commits": [{"execution_run_id": "...", "sha": "...", "at": "...", "files": 3, "fix_round": 0}],
     "pushed_sha": null, "pr_number": null, "pr_url": null, "pr_state": null,
@@ -455,7 +460,7 @@ ExecutorScheduler/SchedulerDecision 是历史实现，当前不再拉起或调�
 | no_changes | delivery-commit | replan、mark_done、dismiss |
 | branch_diverged、gh_unavailable、pr_closed | delivery | resume（→ in_review + delivery，next_sync_at=now）、mark_done、dismiss |
 | delivery_unknown | delivery | resume（→ in_review + delivery，重新只读对账）、replan、dismiss；不自动重跑执行/评审 |
-| remote_conflict | advance-task、intake、begin-send | resume（接受远端当前需求和状态，回到被阻塞的步骤；派发中途不可用）、replan、mark_done、dismiss |
+| remote_conflict | advance-task、intake、begin-send | resume（非派发阶段接受远端当前需求和状态；派发阶段仅限 §5.10 的未启动身份绑定恢复，需求必须不变）、replan、mark_done、dismiss |
 | planner_failed（自动重试一次后）、needs_input | plan | replan、dismiss；也可以在规划面板补充材料后手动提交 |
 | dispatch_failed | dispatch | 沿用 retry/restore/accept_duplicate/mark_sent；另有 replan、dismiss |
 
@@ -465,18 +470,19 @@ ExecutorScheduler/SchedulerDecision 是历史实现，当前不再拉起或调�
 
 - **resume：** 只对上表列出的原因可用，derive/resolve 同时核对 failure_code 和 failure_stage。verification_environment_failure 的 monitor resume 不要求托管，非托管不写 automation 段字段；创建可领取 monitor 请求，不能重新 dispatch。
 - **revert_engine_fix：** 候选、before 全快照、两个 expected、事务外远端/binding 校验、事务内快照比较与恢复，以 protocol §5.27.12 为唯一共享契约；拒绝零任务写入，不修改原收据，不操作分支磁盘，不修改评审 automation.fix_round。全历史用于去重，未撤回行用于全部额度和两处 empty_diff 规则。engine_fix_summary 在撤回后仍显示退额。
-- **remote_conflict 的 resume：** 走三段式。
+- **remote_conflict 的 resume：** 非派发阶段走三段式。
   1. 读取远端任务（不在事务内）。
   2. 远端状态必须是下一步所需的值：monitor 需要 in-progress、in-review 或 done；delivery 需要 in-review 或 done；plan 不限。不符 → conflict，提示「请先在 Kaneo 调整到 X 再继续」。
   3. 在事务内把 requirements_sha256 和 kaneo_status 更新为远端当前值，记录事件 `requirements_accepted`。
-  4. 回到上一个失败请求对应的步骤：monitor → running + monitor；delivery → in_review + delivery；review → in_review + review；plan → needs_plan + plan_wanted；dispatch → 拒绝，改用既有的发送恢复动作。
+  4. 回到上一个失败请求对应的步骤：monitor → running + monitor；delivery → in_review + delivery；review → in_review + review；plan → needs_plan + plan_wanted。
+- **派发中途的 remote_conflict resume：** 只对自动化管理任务提供用户显式恢复，动作入口同时核对派发阶段与原轮未启动证据。原轮必须无启动意图、pid、session、sent/sent_at/send 证据或已见消息/会话的 UI 证据，且保留 unknown 的任务级占用与人工恢复标记；允许 `dispatch-prepare` 留下但未含 `message_visible`、`session_id`、`turn_id` 的 UI 证据及未核验的 `transition_started_at`，禁止 `transition_verified_at`。远端同一任务/项目、需求哈希不变且已 in-progress；在原请求（终态 failed 或历史 claimed）与新请求间写 `resolution.dispatch_recovery` 身份绑定；身份材料缺失不授权，queued 还核对原 run/source request 归属与失败快照。有效授权遇到远端状态或身份漂移时拒绝，不得退回普通派发。claim 时原子消费并绑定新 run，begin-send、confirm 与启动意图前重验；不放宽普通远端状态门、不记录 `requirements_accepted`、不重复 PUT。begin-send 的确定失败必须同时关闭请求/attempt 并释放 dispatch 串行位，`unknown` 的任务级人工恢复标记不因串行位释放而清除。queued 授权在领取前网络预检失败时仍终结请求/attempt、保持任务 ready，并保存失败 request/result 快照等待用户显式重试；用户 enqueue/confirm 须复核原身份、source 快照和原轮未启动证据后重绑新 request，automation 不得静默重绑，失败请求不得复用。
 - **replan：** 对自动化任务改为 needs_plan + plan_wanted，`plan_attempts=0`，开新段。如果远端需求有变化，用与上面相同的三段式先接受当前需求；用户点「重新规划」即视为已看过新内容。无法同分支修复时二次确认「将从目标分支新建工作树，本轮改动不会带入」。
 - **dismiss：** 对自动化任务显示为「转为人工处理」：在原 dismiss 语义（needs_user → ready）之外，置 `manual_takeover=true`、`delivery.mode="manual"`，记录事件 `automation_stopped`。此后 intake、自动确认、交付补建、same_task 登记全部跳过这个任务，它按普通手动任务处理，但继续使用原分支工作树。转为人工处理不停止观察、收尾与评审；live 项目的 monitor/review 由引擎周期 tick 补给。
 - **release_lost：** 释放丢失的自动化 plan 请求时，若 `plan_attempts<2` 则置 plan_wanted。
 - **tick 自动释放：** 自动化任务的 monitor/delivery 丢失请求，由 tick 按 release_lost 的语义自动释放（actor=scheduler，事件 `lost_request_released`）；live 项目由引擎周期 tick 执行。dispatch、plan、review 的丢失请求仍留给用户处理。
 - **plan 失败：** 自动化任务第一次普通失败时置 plan_wanted，让 intake 按原冻结输入自动重试一次；第二次失败转 needs_user，保留 failure_code=planner_failed。已完成稿仅发布被拒的止损与材料保全遵循上文第9项，不自动重跑模型。
 
-**新事件：** branch_worktree_adopted、engine_fix_reverted、automation_adopted、auto_confirm_skipped、fix_round_started、delivery_committed、delivery_pushed、pr_opened、kaneo_comment_posted、pr_merged、pr_closed、cost_recorded、requirements_accepted、automation_stopped、lost_request_released。
+**新事件：** branch_worktree_adopted、engine_fix_reverted、automation_adopted、auto_confirm_skipped、fix_round_started、delivery_committed、delivery_pushed、pr_opened、kaneo_comment_posted、pr_merged、pr_closed、cost_recorded、requirements_accepted、automation_stopped、lost_request_released、dispatch_recovery_queued/claimed/transitioned/failed/completed/retry_pending/rebound。
 
 `BOARD_FAILURE_CODES` 不增加，新原因通过 failure_stage 归类。归类如下：
 

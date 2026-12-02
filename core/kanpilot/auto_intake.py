@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import branch_naming, worktree_pool
 from . import automation_policy, cli, constants, core, db, planner_config, planner_inputs, project_config, remote, util
 
 _TRANSIENT = {"remote_unavailable", "git_transient"}
@@ -89,6 +90,10 @@ def _failure(conn, task_id, now, policy, code, message, *, input_id=None, delive
                                           (task_id,)).fetchone():
             return  # A new owner appeared while retry evidence was being read.
         task = db.get_task(conn, task_id)
+        if code == "plan_base_choice_required" and (db.get_setting(conn, "task_workspace_preparing:" + task_id)
+                or (task is not None and (core.delivery_of(task).get("branch") or task["status"] != "needs_plan"))
+                or conn.execute("SELECT 1 FROM requests WHERE task_id=? LIMIT 1", (task_id,)).fetchone()):
+            return  # A concurrent user submission already owns this planning decision.
         if task is None and manifest:
             task = planner_inputs._import_task(conn, now, manifest, actor="automation", source_path=source_path)
         if task is None or not db.task_is_active(task) or task["auto_advance_paused"] or core.automation_of(task).get("manual_takeover"):
@@ -236,10 +241,13 @@ def _submit(conn, db_path, task_id, policy, now, expected, *, wanted=False, cand
             prepared = _retry_input(conn, task, expected)
         if wanted and not delivery.get("branch"):
             initial = task_workspace.review_fix_head(conn, task, allow_pending=True) if task["plan_kind"] == "review_fix" else None
+            root = worktree_pool.project_root(conn, task["repository"], task_id)
             delivery = git_delivery.prepare_branch_worktree(task["repository"], task_id,
                        base_branch=policy.get("delivery_base"),
+                       branch=branch_naming.reserve(conn, task_id, task["repository"], task,
+                           worktrees_root=root),
                        initial_head_sha=initial,
-                       worktrees_root=constants.worktrees_root(db.get_setting(conn, "worktrees_root") or None))
+                       worktrees_root=root)
             adopted = bool(delivery.pop("adopted", False))
             if delivery.get("branch"):
                 delivery["mode"] = "pr"
@@ -257,10 +265,13 @@ def _submit(conn, db_path, task_id, policy, now, expected, *, wanted=False, cand
             meta = db.planner_input_manifest(row)["task"]
             initial = (task_workspace.review_fix_head(conn, task, allow_pending=True)
                        if task is not None and task["plan_kind"] == "review_fix" else None)
+            root = worktree_pool.project_root(conn, meta["repository"], task_id)
             delivery = git_delivery.prepare_branch_worktree(meta["repository"], task_id,
                        base_branch=policy.get("delivery_base"),
+                       branch=branch_naming.reserve(conn, task_id, meta["repository"], task if task is not None else meta,
+                           worktrees_root=root),
                        initial_head_sha=initial,
-                       worktrees_root=constants.worktrees_root(db.get_setting(conn, "worktrees_root") or None))
+                       worktrees_root=root)
             adopted = bool(delivery.pop("adopted", False))
             if delivery.get("branch"):
                 delivery["mode"] = "pr"
@@ -282,6 +293,8 @@ def _submit(conn, db_path, task_id, policy, now, expected, *, wanted=False, cand
         return {"task_id": task_id, "request_id": response["request_id"]}
     except (util.KanpilotError, git_delivery.GitDeliveryError) as exc:
         code, message = exc.code, exc.message
+        if code == "plan_base_choice_required":
+            message += " 请在 Mac 规划面板勾选此任务，点击「开始规划」后选择版本。"
         if code == "review_fix_waiting":
             return {"task_id": task_id, "reason": code}
         if wanted and code == "conflict" and "远端需求" in message:

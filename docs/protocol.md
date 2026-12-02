@@ -159,6 +159,7 @@ kanpilot <command> [--json '<payload>'] [--db <path>]
 | `delivery-commit` | monitor | 核验执行轮次并提交任务工作树（§5.27） |
 | `delivery-publish` | delivery runner | 非强制推送、复用或创建 PR、写交付评论（§5.27） |
 | `delivery-sync` | delivery runner | 读取 PR 状态并登记同步结果（§5.27） |
+| `get-delivery-status` | 桌面 | 只读：读取 PR 状态、检查与合并门（§5.27） |
 | `executor-instance` | App 调度器 | 登记/关闭本次 App 进程归属；不取消 Plus 会话或任务（§5.27） |
 | `round-observe` | monitor 执行端 | 只读续接缺席的观察进程（幂等；不改任务状态，§5.23.7） |
 | `get-goal-report` | monitor 执行端 | 只读：取回经身份/完整性校验的 Plus Goal 报告（T5，§5.23.10） |
@@ -168,6 +169,8 @@ kanpilot <command> [--json '<payload>'] [--db <path>]
 | `submit-execution-answers` | 桌面 | 收据先行，回答同一 Plus 待答请求（§5.28） |
 | `reconcile-execution-question` | 桌面/核心 | 只读 Plus、核心结算送达与问题状态（§5.28） |
 | `stop-execution` | 桌面/核心 | 收据先行停止当前轮次，观察终态再结算（§5.28） |
+
+首次规划遇到基线选择时，单项返回 `code=plan_base_choice_required`、`input_id` 及 `base_candidates:{branch,local_sha,remote_sha}`，离线时 `remote_sha=null`。确认后以同一份材料重提，`base_choice` 原样携带三个候选字段与 `source:local|remote`。省略选择即重新探测。流程与适用项目见 [交付契约](release-contract.md)。
 
 ## 4. 通用行为
 
@@ -214,7 +217,7 @@ kanpilot <command> [--json '<payload>'] [--db <path>]
 
 `claim` 对 dispatch 请求在事务外**先**执行与旧 `kaneo_dispatch.py check+claim` 等价的校验，全部通过才提交领取；任一失败按 §4.2-5 处理（task 转 `needs_user`，`failure_code=validation_failed|remote_unavailable` 区分确定性与暂时性）：
 
-1. 计划文件存在、在 Plan 根内、无符号链接；frontmatter 含 `task_id` 匹配、`implementation_status=未开始`、项目 ID、名称匹配请求固化快照（缺少快照的旧记录须匹配已保存项目映射）、`repository` 等于注册仓库且目录存在、`source_sha256`；`plan_sha256` 重算等于登记值。
+1. 计划文件存在、在任务项目的计划证据目录或历史 Plan 根内、无符号链接；frontmatter 含 `task_id` 匹配、`implementation_status=未开始`、项目 ID、名称匹配请求固化快照（缺少快照的旧记录须匹配已保存项目映射）、`repository` 等于注册仓库且目录存在、`source_sha256`；`plan_sha256` 重算等于登记值。
 2. 来源快照（`tasks.source_path`）存在；规范化重算 `source_sha256` 等于计划值；`task.id`/`projectId` 一致。
 3. `requirements_sha256` 由快照重算等于计划值（无快照或不可判 → `needs_user`）。
 4. 远端 `get-task`：`projectId` 一致、普通任务 `status ∈ {to-do, todo}`、`requirements_sha256` 一致、列含当前状态与 `in-progress`。同任务修复轮及用户明确重新规划的自动交付周期按 §5.27 校验已接受的运行/Review 列；不放宽普通任务。远端不可达 → `remote_unavailable`（task 保持原状，不算阻塞）。
@@ -359,7 +362,7 @@ dispatch-prepare/confirm 校验，字段全部来自 UI 观察，不得推测：
 
 v2 起 `request_id`/`run_id`/`planner_input_sha256` 为必填；旧三字段形态的调用按 `bad_request` 拒绝。
 
-- **事务外核验**（不占写锁）：计划文件在 Plan 根内存在、无符号链接、frontmatter `task_id` 匹配、`implementation_status=未开始`、项目身份与 repository 匹配固化快照（缺少快照的旧记录匹配已保存映射）、重算 `plan_sha256`；`planner_input_sha256` 等于本轮规划输入快照哈希（`planner_inputs` 表 `input_sha256`，与请求 payload 登记一致）；远端 `get-task` 复验任务仍为 To Do 且 `requirements_sha256` 未变——远端不可达 → `remote_unavailable`（保留产物并阻塞发布，不写本地状态）。
+- **事务外核验**（不占写锁）：计划文件在登记仓库的计划证据目录或历史 Plan 根内存在、无符号链接、frontmatter `task_id` 匹配、`implementation_status=未开始`、项目身份与 repository 匹配固化快照（缺少快照的旧记录匹配已保存映射）、重算 `plan_sha256`；`planner_input_sha256` 等于本轮规划输入快照哈希（`planner_inputs` 表 `input_sha256`，与请求 payload 登记一致）；远端 `get-task` 复验任务仍为 To Do 且 `requirements_sha256` 未变——远端不可达 → `remote_unavailable`（保留产物并阻塞发布，不写本地状态）。
 - **事务内复核**（单 `BEGIN IMMEDIATE`）：任务活跃（`save_state='active'` 且非 `purged`）、请求为本任务当前 `claimed` 规划请求且 `run_id` 匹配、租约未过期、`planner_input_sha256` 一致；任一不符 → `conflict`/`stale_run`。
 - **同一事务**：登记计划字段（plan_path/plan_sha256/plan_kind/generated_at/planner_model/reasoning_effort/source_sha256/requirements_sha256/repository），task→`ready`，置 `extra_json.plan_execution_hold=true`（安排执行前的手动确认闸），结束请求为 `succeeded` 并闭合 attempt；写 `plan_published` event。成功路径不再额外调用 `report succeeded`。
 - **幂等**：同 `run_id`、同计划哈希的重复提交返回 `{"ok": true, "deduplicated": true, ...}`；发布事务提交后 runner 崩溃不得回退为失联或失败。
@@ -394,13 +397,17 @@ v2 起 `request_id`/`run_id`/`planner_input_sha256` 为必填；旧三字段形�
 均要求 `{task_id, run_id}` 匹配 task.run_id 且该 task 有 `claimed` dispatch 请求（同一 run）。
 
 - `dispatch-prepare {..., evidence}` → §4.6 校验 → task `prepared`，存 `ui_evidence` → `{"status":"prepared"}`
-- `dispatch-begin-send {task_id, run_id}` → 要求 `prepared`；`lifecycle` 串行位（settings 内布尔，事务内检查）下：`get-task` 验 projectId/status=original_todo_slug/requirements → task `submitting` + `transition_started_at` → bridge `update-status in-progress` → `get-task` 复验 → 存 `transition_verified_at` → `{"status":"submitting","action":"click visible Send once; verify message and attachment"}`。远端冲突 → `remote_conflict`（task→`needs_user`，`failure_stage` 记录）。
+- `dispatch-begin-send {task_id, run_id}` → 要求 `prepared`；`lifecycle` 串行位（settings 内布尔，事务内检查）下：`get-task` 验 task/projectId、status ∈ {original_todo_slug, in-progress} 与 requirements → task `submitting` + `transition_started_at` → 远端仍是 original_todo_slug 才 bridge `update-status in-progress`（**已是 in-progress 则跳过写入**，`kaneo_transition` 记 `reused:true`）→ `get-task` 复验（连接层失败按 0/0.5/1.5s 退避重读）→ 存 `transition_verified_at` → `{"status":"submitting","action":"click visible Send once; verify message and attachment"}`。失败分三类（kp-nx01）：① 复读成功、远端身份与需求未变且仍在 original_todo_slug → `remote_unavailable` + `send_state=not_sent`（写入确定未生效，可直接重试）；② 复读失败，或 task/project/需求身份不符，或读到别的状态 → `remote_conflict` + `send_state=unknown`（结果不明，保留占用，`failure_stage` 记录）；③ 预检不符（任务/项目/需求/状态）→ `remote_conflict` + `send_state=unknown`，未写入。三类确定失败都在同一写事务内完成任务阻塞、请求/attempt 终态收尾并释放 dispatch 串行位；`unknown` 仍保留任务级 `lock_retained`/人工恢复要求，释放队列单飞不等于判定可重发。远端读取或写入后的本地回写前必须重验 task/run/claimed request，失配不得覆盖新轮次。
+- **派发恢复授权（kp-nx01）**：只有自动化管理任务的 `remote_conflict` 派发阻塞可由用户显式 `resolve resume` 授权。原轮必须仍是 active 且受支持后端未写启动意图、无 pid/session，任务无 sent/sent_at/send 证据或已见消息/会话的 UI 证据，并保留 unknown 的 `lock_retained`/人工恢复标记；`dispatch-prepare` 留下但未含 `message_visible`、`session_id`、`turn_id` 的 UI 证据不等同于已发送，可与未核验的 `transition_started_at` 并存，`transition_verified_at` 仍禁止。动作入口同时要求 `failure_code=remote_conflict`、`failure_stage` 属于 dispatch/dispatching/prepared/submitting，并重核原轮未启动证据。远端必须仍是同一 task/project、需求哈希不变且已为 in-progress。授权写入现有 `resolution.dispatch_recovery`，绑定任务/项目/仓库、计划与来源身份、需求哈希、原 run/request 及新排队 request；身份材料缺失时不授予快捷恢复。queued 阶段还核对 task.run_id=source_run_id、source request 归属/终态及失败结果快照；有效授权在远端不再是同一任务/项目/需求的 In Progress 时拒绝，不得退回普通派发。不放宽 `expected_remote_slugs`，也不接受远端新需求。新 request 在 claim 事务内消费授权并绑定新 run；begin-send、confirm 与 Codex/Plus 启动意图落盘前重验身份和 request/run，失败或成功均置终态并留审计事件。历史已消费/失败/完成授权不得影响后续正常周期。queued 授权在领取前网络预检失败时，请求仍必须 failed 且 attempt 收尾，任务保持 ready；授权记录该失败 request/result 快照并等待显式重试，不得复用失败请求。仅用户显式 enqueue/confirm 在复核任务身份、source request/result、原轮未启动与未发送证据后，原子把授权重绑到新建 queued request；automation 不得静默重绑或撤销该授权，重绑前写 `dispatch_recovery_retry_pending`，重绑写 `dispatch_recovery_rebound`。
+- 远端传输（kp-nx01）：bridge **默认直连** Kaneo——忽略继承的 `http_proxy/https_proxy`，只有显式合法 `KANEO_PROXY=http(s)://host[:port]`（端口 1–65535）才走代理；幂等 GET 的连接层失败（含响应体 `IncompleteRead`）重试 2 次（0.3s/1.2s 退避，每次按当前配置取 `min(KANEO_TIMEOUT, 8s)` 超时），写操作不自动重试，HTTP 业务错误/无效 JSON/超大响应不转成可重试传输错误；doctor 探针禁重试。失败文案保留脱敏后的真实原因、method/path、尝试次数与耗时，已知 token 在截断前脱敏，不得只写异常类名。
 - `dispatch-confirm {..., evidence}` → §4.6 全校验（`message_visible`）+ `transition_verified_at` 存在 → task `running`、`sent=true`、`send_state='sent'`、`sent_at`、session_*；请求→succeeded；建 monitor 请求；释放 dispatch 串行位 → `{"status":"running"}`
-- `dispatch-fail {..., send_state: not_sent|unknown, reason}` → task `needs_user`，`send_state`/`sent`/`failure_reason`/`failure_stage` 记录；请求→failed；`not_sent` 释放占用，`unknown` 保留占用标记（`lock_retained`）；释放 dispatch 串行位 → `{"status":"needs_user","send_state":...}`
+- `dispatch-fail {..., send_state: not_sent|unknown, reason}` → task `needs_user`，`send_state`/`sent`/`failure_reason`/`failure_stage` 记录；请求→failed；`not_sent` 释放占用，`unknown` 保留占用标记（`lock_retained`）；释放 dispatch 串行位 → `{"status":"needs_user","send_state":...}`。若同 run 已由 begin-send 记录 `needs_user`，重复调用保持已有 `send_state`，只补关闭仍 claimed 的同 run 请求；不得重复追加 attempt 或用 auto-dispatch 的 `unknown` 覆盖已确认 `not_sent`。
 
 ### 5.11 recheck
 
 `recheck {task_id}` → 重算计划/来源哈希 + 远端 `get-task`（可缺省 `offline:true` 只验本地）→ `{"task_id", "checks": [{name, ok, detail}], "kaneo_status"?, "requirements_sha256"?, "ok": bool}`；写 `kaneo_checked_at` 与观察 `kaneo_status`。
+
+手动在线复校若读取了 PR 合并条件，`pr_merge_gate` 项另带 `gate_state: blocked | waiting | ready`，分别表示受阻、等待检查、条件已满足。该项的 `ok` 仍表示读取成功；顶层 `ok` 仍按既有检查项汇总。读取错误、旧响应或信息不足时，客户端不得仅凭 `ok` 推断 PR 可合并或任务验证通过。
 
 ### 5.12 migrate
 
@@ -875,7 +882,7 @@ worker 把 `pi --mode json` 的 JSONL 帧映射为 `events.jsonl`，每行 `{"v"
 |---|---|---|
 | `fetch-todos` | `{}` | `{fetched_at, items[]}`；复用 bridge 分页读取每个 To Do 的描述/评论/关系/活动。每项含 `task_id/title/project_id/project_name/requirements_sha256/source_sha256/kaneo_status/repository/local_status/attachments[]/selectable/blocked_reason`。不导入任务、不创建请求。 |
 | `prepare-plan-input` | `{task_id, expected_requirements_sha256, local_paths[], supplement, excluded_remote_ids[]}` | 重新获取该任务（bridge `get-task` 核验需求哈希）→ 建不可变材料目录 → `{input_id, input_sha256, files[], issues[], can_start}`。不入队、不调用模型。 |
-| `start-plans` | `{items: [{input_id, input_sha256, expected_plan_sha256?, planner_method?}]}`（v3：`planner_method` ∈ `builtin|spec_plan`，缺省 `builtin`，见 §5.23.2） | 每任务独立提交 → `{results: [{task_id, request_id?, deduplicated?, code?, error?, waiting_reason?}]}`。只有成功项进入规划队列。 |
+| `start-plans` | `{items: [{input_id, input_sha256, expected_plan_sha256?, planner_method?, base_choice?}]}`（v3：`planner_method` ∈ `builtin|spec_plan`，缺省 `builtin`，见 §5.23.2） | 每任务独立提交 → `{results: [{task_id, request_id?, deduplicated?, code?, error?, waiting_reason?}]}`。只有成功项进入规划队列。 |
 
 规则：
 
@@ -972,9 +979,9 @@ worker 把 `pi --mode json` 的 JSONL 帧映射为 `events.jsonl`，每行 `{"v"
  "markdown": "<去除核心 frontmatter 后的正文>"}
 ```
 
-- **定位**：以任务登记的 `plan_path` 为唯一入口，复用 `planfile.load_plan` 的 Plan 根边界/无符号链接/frontmatter `task_id` 身份校验；不接受调用方另传路径。
+- **定位**：以任务登记的 `plan_path` 为唯一入口，复用 `planfile.load_plan` 的项目计划目录或历史 Plan 根边界/无符号链接/frontmatter `task_id` 身份校验；不接受调用方另传路径。
 - **哈希核验**：重算**整个文件**的 SHA-256 并与 `tasks.plan_sha256` 比较；调用方给的 `expected_plan_sha256`（当前视图快照）不符 → `conflict`。文件哈希与登记值不符（被篡改/重写过）→ `conflict`。
-- **错误矩阵**：任务无 `plan_path`/`plan_sha256` 登记 → `not_found`；文件缺失、越出 Plan 根、符号链接、frontmatter `task_id` 不符 → `validation_failed`；任务为 `purged` 仍允许只读审计（同 get-task 口径，返回 `read_only: true`）。
+- **错误矩阵**：任务无 `plan_path`/`plan_sha256` 登记 → `not_found`；文件缺失、越出该任务的计划目录、符号链接、frontmatter `task_id` 不符 → `validation_failed`；任务为 `purged` 仍允许只读审计（同 get-task 口径，返回 `read_only: true`）。
 - **正文边界**：`markdown` 为去除 YAML frontmatter 后的原始字节解码（UTF-8），核心不做重写/裁剪；不执行 HTML/脚本、不代取远端媒体（渲染约束在 UI 层，见 ui-spec §4.8）。
 - 本命令只读：不改 task/request/事件；失败不伪造正文返回。
 
@@ -1274,6 +1281,7 @@ _id, created_at}`，提示先核对 Plus 会话。
 - Plus 分支：`claim(stage=review)` 后核对请求 `run_id`、任务本轮执行 worktree、计划哈希、执行证据与关联来源（**不得**只审主仓库）；runner 用只读 `git status/diff` 生成改动材料，并把计划/报告/执行证据复制到**专属 Review worktree** 的材料目录（该 worktree 是审查输入，不复用仍活动的执行会话）；`pi_session_create(mode:"plan", interactionMode:"unattended", …)` + `permissionMode:"auto"`，并按 §5.24.3 核验实际硬策略及版本，未确认时不发送。指令只要求审查并输出冻结结果（新轮次使用 review_text_v1），不 `SubmitPlan`、不 `SubmitGoal`、不代批任何契约。Plus 的 `INTERACTION_REQUIRED` 持久回执直接生成 `blocked` 报告，保留问题/选项，经现有 `review_blocked` 结算交回用户，不要求模型自行再整理、不登记 pass、不推进远端任务。已登记结论的确定性恢复不要求重新连接；无效拦截回执明确受阻，不伪造审查通过。
 - 内部结算结果结构冻结为 `{"conclusion":"pass|changes_requested|blocked","report_markdown":"<非空>","fix":{"title","description","priority"}|null}`；`changes_requested` 必须有 `fix`；`priority ∈ no-priority|low|medium|high|urgent`（`bridge.VALID_PRIORITIES`）。Plus 无原生 outputSchema 能力：runner 在 `completed` + 完整转录后严格解析，**不**把 MCP `structuredContent` 当模型结构化输出保证。
 - 新 Plus Review 指令使用 `review_text_v1` 传输，避免模型手工转义长 Markdown。最终答复依次为下列独占行及分段正文：`<<<KANPILOT_REVIEW_V1>>>`、`conclusion: <结论>`、`priority: <优先级>`、`<<<REPORT>>>`、报告原文、`<<<FIX_TITLE>>>`、修复标题、`<<<FIX_DESCRIPTION>>>`、修复说明、`<<<END_KANPILOT_REVIEW_V1>>>`。全部标记必须各出现一次且顺序固定，标记行保留给协议；报告/标题/说明中的引号、反斜杠、换行和 Markdown 代码块均直接保留，不做 JSON 转义。`changes_requested` 三段正文均非空；pass/blocked 的两个修复段必须为空且 priority=no-priority。允许唯一完整分段结果包一层无语言或 text 代码栅栏；允许该结果前后附普通叙述说明，说明不作为结论来源，移除时记录 `job.result_normalizations=removed_text_frame_commentary`，原转录保留。外侧若含 JSON 对象/数组、额外代码栅栏、协议样式标记或 conclusion/priority 字段（包括大小写、缩进、引号及冒号/等号变体）必须拒收；多份结果、缺段、重复标记及非法枚举仍禁止。只放宽传输外壳，不推断外侧自然语言的语义，也不改写分段正文；已有失败请求不因解析器升级自动重新结算。解析后组装上述冻结对象并走共享严格校验；`job.result_format=review_text_v1` 记录来源。合法历史 JSON 保持兼容（记 json）；严格 JSON 解析失败后，答复中的协议标记或版本头必须执行文本校验，失败不得从报告中的 JSON 示例提取结论；合法历史 JSON 报告中的标记字面量仍作为正文数据，外壳检查见下一条。损坏 JSON 不猜改、不从旧 assistant 消息取代最终答复。此传输格式不改变报告登记、请求租约、快照身份、proposal、超时或失败恢复规则。
+- **CLI 后端（claude / codex / qoder）的输出帧（2026-11-23）**：CLI 分支沿 `executor_prompts/review_cli.md` 的 JSON 契约（`{conclusion, report_markdown, fix}`，Codex 经 `--output-schema` 传递）；`review_instruction` 对 CLI 后端只下发 JSON 要求（`output_format=json`），**不**再追加上一条的 review_text_v1 分段帧——同一条指令既要求 JSON 又写「不要输出 JSON」时，不强制 schema 的服务商会照后者作答。第三方服务商（如 Magpie 网关模型）不保证执行 `--output-schema`，因此 Codex 的 `last-message.txt` 若不是 JSON、但整体是合法 review_text_v1 分段帧，交给 Plus 同一严格解析器接收并记 `job.result_format=review_text_v1`（`result_normalizations` 同 Plus 规则）；既非 JSON 也非合法分段（缺段、乱序、额外 JSON 外壳、普通散文）仍判「缺少有效最终 JSON」→ `review_blocked`，不猜改、不从旧消息取结论。失败原因按实际情形区分且都仍是 `review_blocked`：「Codex Review 未写出最终消息」（退出码 0 但没有 `last-message.txt`）、「Codex Review 最终消息为空」（文件只有空白）、「Codex Review 缺少有效最终 JSON」（有内容但格式不符，附格式错误、分段校验原因与脱敏后截断 240 字符的最终消息开头）；`json.loads` 的 `char 0` 不再作为唯一诊断。Plus 分支的 review_text_v1 规则不变。
 - 严格 JSON 解析失败后，只要最终答复仍含分段定界符 `<<<` 或 `>>>`（包括错拼或截断的标记），就必须按分段协议检查；唯一候选 JSON 代码块已成功解码为对象时，仅在其外侧检查定界符，对象正文中的标记、Python `>>>` 等字符保留原文。结果缺段、重复、乱序或错拼时明确报告“评审结果不完整或格式错误”，不得把损坏分段内的 JSON 示例提升为结论。最终消息的 thinking/思考草稿不作为报告来源。失败提示指向保留的 `transcript.json` 与现有“重新 Review”入口；只修正诊断，不自动重发模型请求或结算历史失败轮次。
 - 历史 JSON 结果接收仅允许两项可审计的格式标准化：最终答复含唯一完整的 `json`/无语言代码栅栏时，可去掉栅栏外的普通说明（外侧含其他栅栏或 JSON 对象/数组标记则拒收）；`changes_requested.fix` 恰好只有非空 `title`、`description` 而缺 `priority` 时，补 `no-priority`，表示模型未指定优先级，不推断等级。标准化后仍走完整冻结结构校验；显式空值、非法优先级、其他缺字段/多字段、多块或无效 JSON 均受阻。原转录不改写，job 的 `result_normalizations` 和事件记录标准化动作；其他后端与共享严格校验器不变。已失败并结束租约的旧请求不得借此重放结算或跳过周期保护。
 - 意外生成 proposal：只读确认本 session/turn 身份后 `pi_plans_resolve(action:"reject", confirm:true)` 关闭并记 `review_blocked`，**不**按其 markdown 登记 pass。
@@ -1333,7 +1341,7 @@ _id, created_at}`，提示先核对 Plus 会话。
   - `fetch-todos` 携带 `mapping_state`（`unmapped|available|disabled|missing|unreadable`）、`repository_kind`（`git|directory|null`）与 `blocked_reason`；未映射项目在规划列表中明确标红并阻止准备。
   - `prepare-plan-input` 提取当前有效映射的 `project_id/project_name/repository/project_mapping_revision` 写入 `manifest.task` 并固化至 `input_sha256`。
   - `start-plans` 事务内验证目标映射一致性并固化 `project_snapshot`；已有排队或执行中的请求不受后续映射修改影响。
-  - `planfile.check_plan_meta` 与派发校验比对固化快照中的 ID、路径与名称；新规划文件安全写入 `<plan_root>/projects/<project_id>/...md`，校验路径位于 Plan 根内。
+  - `planfile.check_plan_meta` 与派发校验比对固化快照中的 ID、路径与名称；Git 项目的冻结计划写入登记仓库的 `<git-common-dir>/kanpilot/plans/<task_id>/`，任务分支上的 `docs/plans/<task_id>/<文件名>` 随 PR 合入。历史登记路径继续按 Plan 根与原哈希校验。
   - 默认运行记录根动态解析 `constants.app_support()/"runs"`，确保在隔离沙箱下运行。
 
 
@@ -1360,6 +1368,8 @@ _id, created_at}`，提示先核对 Plus 会话。
  - **旧 App 调度器互斥**：`executor-instance start` 首次登记时，App 的直接 Python CLI 调用经 `KANPILOT_SCHEDULER_PID` 与核心父 PID 一致核验后，由核心读取父进程 birth，保存为 `scheduler_pid`、`scheduler_started_seconds`、`scheduler_started_microseconds`，不接受调用者提供的进程身份，重复 start 不替换身份。引擎只在旧实例仍为 active 且调度进程经 birth 核验存活（或尚有存活归属 worker）时避让；已证明退出或 PID 被复用且无存活 worker 的旧实例不阻塞排队请求。birth 不可读但 PID 仍存活时保持避让；未标识直接调用、可执行 shim 及缺完整进程身份的历史 active 登记保持保守避让，核实失效后只经 `executor-instance stop` 关闭；不凭时间或 worker 为空自动停用。
  
 #### 5.27.2 engine status
+
+桌面每轮经内部只读命令 `desktop-status {}` 获取同一 SQLite 快照。响应的 `engine`、`attention`、`executor` 分别沿用 `engine-status {}`、`attention-list {}`、`executor-status {}` 的完整字段。暂停操作的回执优先于已在途的旧轮询。
  
  只读：返回当前引擎实例与存活 worker。
  
@@ -1439,6 +1449,7 @@ _id, created_at}`，提示先核对 Plus 会话。
  | review_recovery | resolve {action:"recover_review"} | review_blocked 历史误退 | 恢复 in_review + 新 review 请求 |
  | revert_engine_fix | resolve {action:"revert_engine_fix", expected_execution_run_id, expected_plan_sha256} | §5.27.12 候选成立 | needs_user/monitor，退还一次自动补救；不重新执行、不改工作树 |
  | 重新验证本轮 | resolve {action:"resume"} | failure_stage=monitor，verification_environment_failure（不限托管）或 fix_branch_unavailable | 原 run/plan/worktree → running + 可领取 monitor 请求，不重新 dispatch |
+| 继续派发（写入后不明） | resolve {action:"resume"} | 自动化管理且身份材料齐全；failure_code=remote_conflict 且 failure_stage ∈ {dispatch, dispatching, prepared, submitting}；send_state=unknown 且保留 lock_retained/人工恢复标记，原轮无启动意图/pid/session/session_title、sent/sent_at/send 或已见消息/会话 UI 证据、transition_verified_at；允许无消息/会话标识的准备 UI 证据和未核验 transition_started_at，不可解析的 UI 证据按不成立处理；远端同一任务/项目、需求未变且已 in-progress | 用户显式确认后写身份绑定授权，清阻塞 → `ready` + 新 dispatch 请求；queued 核对原 run/source request，claim 消费授权，begin-send 幂等复验（不重复写远端）；远端状态或身份/证据漂移时拒绝，不退回普通派发 |
 | answer_execution_questions | submit-execution-answers | §5.28 当前可答请求 | 回答同一 Plus 工具调用 |
 | skip_execution_questions | submit-execution-answers {skip_all:true} | §5.28 当前可答请求 | 全部跳过，继续同一 turn |
 | stop_execution | stop-execution | §5.28 当前轮次；界面二次确认 | 停止本轮，由观察者收尾 |
@@ -1594,6 +1605,7 @@ _id, created_at}`，提示先核对 Plus 会话。
 - 证据读取、Git 指纹与逐阶段核对受 monitor 租约和 runner 剩余时限约束，在 SQLite 写锁外进行，期间保留心跳与前后身份复校。
 - 有效 diff 非空且 Plus 报告覆盖全部冻结命令并通过 → advance in-review、成本、report succeeded。requires_branch_review 先 delivery-commit，并核对 HEAD 提交树与冻结预期索引；manual detached 保留原未提交成果。旧本机成功回执不能绕过新 Plus 报告门。
 - 环境失败 → verification_environment_failure，提示检查 Plus 执行环境。旧环境失败 resume 将原 run/plan/worktree 排回 monitor，只重新核对已有 Plus 证据，不新增模型调用、派发、执行轮或补救计数。缺失/未知/源码变化等证据未确认进入 attention，不触发自动质量修复；真实测试失败和空转仍沿既有质量阶梯。
+- `remote_unavailable`（Kaneo 写成功、回读校验失败时按 fail-closed 置 needs_user）在 `failure_stage=monitor` 时提供「继续」：把原 run/plan/worktree 排回 monitor 重新对齐远端，已提交的交付与 `engine-verdict` 回执幂等复用，不重跑执行、不新增模型调用；远端状态已等于目标时只补本地状态并排入 Review。其他阶段不开放该操作（dispatch 阶段的远端不可达保持原状、不置 needs_user）。
 - `resolve reverify` 只读重新核对当前 Plus 证据，保留远端状态、轮次、终态、计划及证据复校。`run-verification-checks` 兼容入口拒绝本地执行，历史状态接口可读取旧审计记录。
 - 证据不足时提供独立 `retry_verification` 操作「让 Plus 重新执行并验证」：用户确认当前执行轮次，复用 execution_retry 的全部终态/Plus空闲（含 §5.27.12 的已核验手动继续放行）/远端 In Progress/需求与计划哈希/原工作树指纹守卫，沿用已确认计划及原工作树创建新执行轮次；明确会调用 Plus。身份不可确认不开放此操作，旧发送未知不重发。该操作不自动触发。
 - 不支持在已完成 Plus 会话里任意追加 turn 后直接采纳为原轮次验证；不得宣传手动补验后“同步即可通过”。需通过上条有身份守卫的新执行轮次取得新证据。
@@ -1660,6 +1672,17 @@ A1 交付补充：live 的判定回执只保存命令摘要，不保存原始命
 - 发送前在短事务写 `runtime_operations` 回执，固定身份由 task/run/review key/report/head/repo/PR 导出；同身份仅一次发送。先 prepared 再 unknown 后外部写，网络事务外。超时、断连、无效响应或崩溃留下 unknown，后续只读 PR 对账，禁止盲目重发（包含策略版本或 Review 身份变化）。预留事务内若同任务已有其他 prepared/unknown 合并回执，亦禁止新发送，避免重新评审绕过未决请求。已明确拒绝同身份不自动重试，提示到 GitHub 处理；已 MERGED 可对账。响应成功也须重新读取同身份 PR 并确认 MERGED 才登记 accepted、merged_at 与 pr_merged 事件。
 - 读侧 `delivery.auto_merge` 可选对象：`{state, reason, head_sha, updated_at}`，state 为 `waiting_checks|blocked|merging|unknown|merged|disabled`。看板和详情展示 reason，unknown 明示结果待确认不会重复提交；不以此对象替代核心任务状态。无自动合并配置时保持被动观察。自动合并开启时 OPEN 等待沿用 300 秒快档检查；关闭时保留既有 5/30 分钟间隔。合并确认后复用 delivery runner 的 `advance-task` 同步 Kaneo/local done；同步失败保留已合并事实，不提前显示已完成。`reason` 必须点名拦下合并的对象：检查失败或运行中时列出检查名（可带 workflow，同名多次运行去重），检查全绿而状态仍非 CLEAN 时说明是保护规则/评审/目标分支，暂无可读检查时明说；`reason` 保持确定性（同一观测产生同一字符串，不拼时间、观测次数等动态内容），长期未就绪的连续观测以该字符串为键。任务停止轮询后（如升级为 `merge_checks_stalled`）该回执保持上次观测、不再自动刷新；用户手动 `recheck` 可只读重算该回执——不改任务状态、不写远端、不重置长期未就绪计数，未确认的合并回执与已前移的交付头不覆盖——使看板重新点名当前阻塞项。
 - 本功能不调用模型、无新增模型费用；开发验证仅使用隔离 DB、临时 Git 仓库与 fake GitHub/Kaneo。真实开启项目开关及合并需与实现/测试证据分开报告。
+
+#### 任务详情的 PR 只读观察（KP-DL01 / KP-UI11）
+
+- 命令 `get-delivery-status {task_id, include_terminal_checks?: bool}`（桌面）只读：读一次本任务的交付投影，至多一次结构化 `gh pr view --json …statusCheckRollup`，并用 `pr_auto_merge.eligibility` 原样给出合并门结论。不写 SQLite、不发 GitHub 写、不重排 `next_sync_at`，因此不改变引擎 300/1800 秒的同步节奏，也不替代 `delivery-sync`。
+- 响应：`{task_id, observed_at, live, error, delivery, pr, gate, checks, checks_summary}`。`delivery` 恒存在，字段来自交付投影（`notice` 是上次 `auto_merge` 观测；`notice_matches_head` 表示它是否仍对应当前 `head_sha`；`auto_merge_enabled` 取项目策略，缺失视为关闭）。
+- `live=false` 且 `error=null`：非 PR 交付、缺少 PR 编号、默认跳过的已合并或已关闭 PR——没有可读现场，不是读取失败；此时 `pr/gate/checks/checks_summary` 均为 null。
+- 发布页指定 `include_terminal_checks=true` 时也读取已合并或已关闭 PR 的检查，终态 `gate=null`。仓库和 PR 编号必须匹配登记的地址与现场地址。
+- `live=false` 且 `error={code,message}`：GitHub 或仓库来源读取失败（`GhError.kind` / `GitDeliveryError.code`，原文脱敏）。
+- `live=true`：`pr` 给 `state/is_draft/mergeable/merge_state_status/review_decision/head_sha/base_ref_name/url/head_matches_delivery`（`url` 同样只接受严格形状的 PR 页面地址，否则为空串）；`gate` 给 `{state,reason,ready}`，未阻塞时 `state=ready`、reason「检查与保护规则已满足，等待下一轮交付同步合并」。
+- `checks` 按 `(workflow, name)` 归组，同名多轮时**仍在运行的那轮视为当前轮**：GitHub 可能把已结束的旧轮排在更新的开始时间之后，纯时间序会把用户正在看的运行藏掉；同类别内再按 `completedAt` → `startedAt` → 列表顺序取。GitHub 对未完成检查返回的 `0001-01-01T00:00:00Z` 与空串一律视为没有时间。`superseded_runs` 记同名更早轮次数。排序 failed → running → unknown → passed，再按 workflow/name。检查名与 workflow 脱敏并截断（120/80）；`url` 只接受严格匹配本仓库的 `https://github.com/<repo>/actions/runs/<n>[/job/<m>]`，其余 null——地址类字段刻意不做 URL 脱敏（脱敏会把链接整段换成占位符，页面就用不了），只靠形状校验限定到本仓库。`statusCheckRollup` 不可读时 `checks=null` 而不是空数组。
+- 每项检查可含 GitHub 的原始 `status` 和 `conclusion`，供发布页区分排队、运行、取消、中立与跳过。界面只读刷新，展示约定见 ui-spec §4。
 
 ## 5.28 执行期提问转交（P0 冻结，2026-10-14）
 
@@ -1931,7 +1954,7 @@ Plus 独立补验证的规划和执行阶段均可产生普通 asktool 提问。
 
 规划与评审（Plus、Claude/Codex CLI、Codex Desktop，包括 plan-scan、干净交付快照及脏状态快照）在任务阶段树 `<worktrees_root>/<task_id>/plan` 与 `<worktrees_root>/<task_id>/review` 执行，不在真实仓库执行（§5.29.6）；执行树为 `<task_id>/run`，恢复分支及历史执行 UUID 不参与阶段树。同一任务同一阶段同时至多一个持有者。`set-config {worktree_concurrency_limit:N}` 配置全局规划/评审并发上限，默认4，取1–32整数；达到上限的请求返回等待、保留可重试，不转为业务失败；attention-list 暴露等待与隔离。旧「每仓库槽位池」`pool/<repo_key>/slot-<k>` 与 `worktree_pool_size` 只作历史读取，不再分配或决定容量。
 
-核心在 BEGIN IMMEDIATE 内登记阶段树行（`worktree_slots` 增 `task_id`、`stage`，唯一键 `(task_id, stage)`）：stage、holder_id（请求run_id）、lease_token（每次租用新代次）、目标sha、心跳和到期时间；Git操作在事务外执行。创建失败也保留隔离行，避免并发超限。所有创建/检出/移除/恢复先登记 runtime_operations intent，完成后写回执。路径须精确等于 `<worktrees_root>/<task_id>/<stage>` 且 `task_id` 匹配 `[A-Za-z0-9_-]{1,64}`；实际顶层与git common dir须匹配；`plan`/`review` 须为 detached，`run` 须检出 `kaneo/<task_id>`；不跟随伪造路径或符号链接。检出前工作区必须干净；用 `git checkout --no-overwrite-ignore --detach <sha>`（`run` 以分支检出，同样不覆盖忽略文件），不使用force/reset/clean。
+核心在 BEGIN IMMEDIATE 内登记阶段树行（`worktree_slots` 增 `task_id`、`stage`，唯一键 `(task_id, stage)`）：stage、holder_id（请求run_id）、lease_token（每次租用新代次）、目标sha、心跳和到期时间；Git操作在事务外执行。创建失败也保留隔离行，避免并发超限。所有创建/检出/移除/恢复先登记 runtime_operations intent，完成后写回执。路径须精确等于 `<worktrees_root>/<task_id>/<stage>` 且 `task_id` 匹配 `[A-Za-z0-9_-]{1,64}`；实际顶层与git common dir须匹配；`plan`/`review` 须为 detached，`run` 须检出 SQLite delivery 登记的任务分支（新分支命名见下文，兼容已登记的 `kaneo/<task_id>`）；不跟随伪造路径或符号链接。检出前工作区必须干净；用 `git checkout --no-overwrite-ignore --detach <sha>`（`run` 以分支检出，同样不覆盖忽略文件），不使用force/reset/clean。
 
 租约时限至少为配置最长阶段运行时限加300秒（默认下限86400秒）。心跳不改变持有者；恢复必须匹配slot_id、holder_id与lease_token，旧代次不能释放新代次。超时不是停止证据：只有请求终态、持有进程确认已结束且Plus turn已确认终态才能自动释放；未知Plus状态保留租约并进入待处理，不在活动会话下清理。Codex Desktop原生consumer不以MCP/claim短进程退出或submit成功作为停止证明，未知时同样保留租约。槽位自身`worktree-slot:<slot_id>`、holder或session关联的runtime_operations仍为prepared/unknown时，不得自动或直接释放，也不得经解除隔离绕过；保留现场并暴露operation_unconfirmed。手动解除隔离经核心命令，要求confirm=true且重新通过同一守卫；不提供强制丢弃接口。
 
@@ -2035,7 +2058,7 @@ Plus 独立补验证的规划和执行阶段均可产生普通 asktool 提问。
   .archives/
   <task_id>/
     meta.json
-    run/        # kaneo/<task_id>
+    run/        # SQLite delivery 登记的任务分支
     plan/       # detached 冻结 sha
     review/     # detached 快照 sha
     artifacts/  # plan/<run_id>/、review/<run_id>/，只读镜像
@@ -2053,6 +2076,10 @@ Plus 独立补验证的规划和执行阶段均可产生普通 asktool 提问。
 **配置**：`set-config {worktree_concurrency_limit?:N, worktree_retention_days?:D}`；N 取 1–32，默认 4；D 取 1–90，默认 7。`worktrees_root` 只能经 §5.29.5 的 relocate 迁移，`set-config` 只接受与当前 canonical 根相同的值。新增只读 `worktree-config {}` → `{worktrees_root, concurrency_limit, retention_days, tasks:[{task_id, stages:{…}, allocated_bytes, retention_until}]}`，供设置页展示占用与保留状态。
 
 **并发与串行**：全库统计 `leased` 的 `plan`+`review` 阶段树；达到 `worktree_concurrency_limit` 时新请求转 `worktree_pool_waiting`（保留可重试，claim 返回 `claimed:false`），不转业务失败。同一任务同一阶段的树仍被前一持有者持有时，新代次同样等待（不新建第二棵树、不报错），直到前一持有者释放或交还；`quarantined` 的树拒绝领取，需人工解除。消息与 `attention-list` 的等待项沿用既有措辞。
+
+**项目计划与工作树收尾（KP-WS03）**。统一目录中的新任务使用 `Project Worktree/<仓库名>/managed-worktrees/<task_id>/{plan,run,review}`。原已登记的任务固定在原根；显式配置的独立管理根继续生效。Plus 以阶段树为工作目录、使用任务项目名。Git 仓库保留冻结计划原文；任务分支中的文档在发布计划时写入，重新规划的已冻结工作区延至执行前写入。交付核对文档字节与登记哈希，执行产生的代码和计划走同一条 PR。
+
+新确认合并的标准任务分支登记本地收尾。引擎在维护周期内核实任务完成、关联发布门已通过且没有活动请求，再逐项核对本地 Git 登记、工作目录占用和文件。已知运行材料、构建产物及 Git 忽略的文件逐文件归档核验；遇到独有改动或身份不符时保留现场并记录原因。移除标准阶段树和已用完的发布验证树之后，仅删除与已合并提交一致的本地任务分支。远端分支由仓库维护者管理。历史任务可用 `close-merged-worktrees {task_id,expected_head_sha,confirm?}` 单项预览；确认时重读 GitHub 同仓 PR、验证合并提交包含本地来源提交，随后使用相同的归档及删除流程。
 
 **保留与回收**：任务终态满 `worktree_retention_days` 后，把阶段树打包到 `<worktrees_root>/.archives/<task_id>-<YYYYMMDD>.tar.gz`，再删除 `plan/`、`review/`；`run/` 仅按任务已合并、来源分支已清理的既有规则处理。`meta.json` 与 `artifacts/<stage>/<run_id>/` 保留并可重建；删除前逐项复核工作树身份与干净状态，脏树转为隔离而不删除。命令 `worktree-retention {days?,dry_run?:true,confirm?}` 默认只预览，执行要求 `dry_run:false,confirm:true`；回执 scope `worktree-retention`，同操作重放返回 `deduplicated`。引擎在 live tick 中每小时自动执行一次，间隔由 `last_worktree_retention_at` 约束；归档失败或拦截项不中断引擎。
 
@@ -2093,7 +2120,7 @@ macOS 上，进程退出至僵尸态与组信号之间的竞态可能返回 EPER
 
 - plan：分流前核对完整输入 manifest，真实槽位准备后、发送前冻结实际工作树及配置；Plus、Codex、Claude 共用严格结果格式。恢复核对父轮契约、实际槽位及配置；已完成新记录缺包不能补造成功。
 - execution：新 spec/job 绑定计划、需求、源码起点、配置、指令/实际正文及完整 prompt 摘要、修复来源与原文验收命令。开始前复核，核证时再次核对真实 dispatch request。执行端运行验证；Pilot 核对报告及当前源码，既有 live/shadow/手动入口不在本地代跑 verify。
-- 历史 execution 工作目录别名（KP-UI08）：只读核证时，冻结 workspace 与 `spec.cwd` 可在严格解析为同一存在目录、并核实 Git toplevel、所属仓库 common-dir 与 `kaneo/<task_id>` 分支后兼容根目录迁移留下的符号链接。旧 spec/job/合同及指纹不改写，其他冻结字段仍逐项校验。新执行启动继续要求原 canonical workspace 和初始源码指纹一致；不同任务/仓库、缺失目录、损坏合同或 job 不一致均拒绝。
+- 历史 execution 工作目录别名（KP-UI08）：只读核证时，冻结 workspace 与 `spec.cwd` 可在严格解析为同一存在目录、并核实 Git toplevel、所属仓库 common-dir 与冻结执行 spec 的 `delivery_branch` 分支（旧 spec 缺字段时为 `kaneo/<task_id>`）后兼容根目录迁移留下的符号链接。旧 spec/job/合同及指纹不改写，其他冻结字段仍逐项校验。新执行启动继续要求原 canonical workspace 和初始源码指纹一致；不同任务/仓库、缺失目录、损坏合同或 job 不一致均拒绝。
 - review：材料冻结后、发送前建契约，结算及恢复时核对结果、正文、当前源码、请求与租约。信封不绕过既有修复权限或结论规则。
 - delivery：publish/sync 独立建契约，核心按真实远端观察构造信封，runner 核验后才推进。push/创建 PR/评论先记 `runtime_operations`；unknown 跨领取只读对账，明确未写入的拒绝按既有重试策略保留旧回执、登记新尝试。写入成功后的读取失败仍不能作为未写入证明。
 
@@ -2351,3 +2378,9 @@ failed 最终 JSON 仍按既有身份、终态、原生证据和源码快照门�
 - 非回环地址 / 缺字段 / 坏 JSON：`active=false` 且带原因，规划链路行为不变。
 - `KANPILOT_MAGPIE_AGENT` 指向任意临时文件即可复现上述分支，测试不连网关、不调用模型。
 
+
+### 软件创建任务分支的命名（KP-BR01）
+
+新建分支统一 `<type>/<YYYYMMDD>-<task_id>-<slug>`。日期取首次准备分支时的台北日期并在 Git 操作前冻结，重试、标题修改、重新规划不重新命名。保留完整任务 ID（标准名转小写），避免截断造成碰撞；不从标题中猜测另一个任务编号。类型支持 feat/fix/refactor/docs/chore/test：独立评审修复、评审成果恢复、构建修复为 fix；其他任务识别标题中的 conventional 前缀，无前缀默认 feat。slug 从标题提取小写 ASCII 字母数字并以连字符分隔，最长 48 字符；没有可用内容时用 task，不调用模型翻译或产生费用。构建修复用 build-<action_id前16位> 区分同任务的独立修复。
+
+手动规划和自动接收共用核心 setting `task_branch_name:<task_id>`，在准备 Git 工作区前登记仓库和分支，跨入口接续沿用同一名称。手动准备还将工作区身份保存在既有 `task_workspace_preparing` intent 中。构建修复预览保持只读，候选名称纳入已有确认上下文，跨日未确认须重新准备，确认后沿既有 action/runtime_operations 冻结名称；评审恢复沿既有 review_repair_preparing intent。已登记的 delivery.branch、旧准备 intent、PR 与执行冻结材料保持原值，不自动重命名或重写。新执行 spec 将 delivery_branch 纳入阶段输入哈希；旧 spec 不新增字段。run 工作树必须严格匹配 SQLite 登记分支；历史未登记场景只兼容原精确旧名。
