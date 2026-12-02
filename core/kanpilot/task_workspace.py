@@ -145,7 +145,7 @@ def payload_fields(delivery):
     return fields
 
 
-def prepare_for_submission(conn, task_id, repository, task=None):
+def prepare_for_submission(conn, task_id, repository, task=None, *, release_policy=None):
     """Outside a write transaction, prepare first-time local task registration.
 
     A historical request or execution keeps its frozen, unversioned contract.
@@ -190,11 +190,12 @@ def prepare_for_submission(conn, task_id, repository, task=None):
                                        "refs/heads/" + branch, "refs/remotes/origin/" + branch], repository)
             util.require(not refs and not os.path.lexists(path),
                          "任务分支或工作树路径已存在且未登记归属，未覆盖现有成果", "worktree_invalid")
+            if base_sha is None:
+                base_branch, base_sha = git_delivery.manual_workspace_base(repository, release_policy or {})
             identity = {
                 "mode": "manual", "workspace_version": 1,
                 "branch": branch, "worktree_path": str(path),
-                "base_branch": base_branch or git_delivery._value(["rev-parse", "--abbrev-ref", "HEAD"], repository),
-                "base_sha": base_sha or git_delivery._value(["rev-parse", "--verify", "HEAD^{commit}"], repository)}
+                "base_branch": base_branch, "base_sha": base_sha}
             identity["head_sha"] = identity["base_sha"]
             intent = {"repository": str(Path(repository).expanduser().resolve()), "delivery": identity}
             # Record ownership before filesystem mutation. Keep this on any later

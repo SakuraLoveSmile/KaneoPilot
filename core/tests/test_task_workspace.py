@@ -40,6 +40,38 @@ class TaskWorkspaceTest(KanpilotTestCase):
         payload = db.request_payload(db.get_request(conn, result["request_id"]))
         return conn, task, payload
 
+    def test_manual_release_task_uses_rewritten_upstream_and_preserves_primary(self):
+        repo = self.repository()
+        before = (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"))
+        remote_tip = git(repo, "commit-tree", "HEAD^{tree}", "-m", "replacement history")
+        git(repo, "remote", "add", "origin", str(self.root / "offline-origin"))
+        git(repo, "update-ref", "refs/remotes/origin/main", remote_tip)
+        git(repo, "branch", "--set-upstream-to=origin/main", "main")
+        policy = {"release": {"enabled": True, "required_assets": ["test.zip"]}}
+        self.assertEqual(git_delivery.manual_workspace_base(repo, {}), ("main", before[0]))
+        # Related local history is legitimate manual work.
+        related = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "related")
+        git(repo, "update-ref", "refs/remotes/origin/main", related)
+        self.assertEqual(git_delivery.manual_workspace_base(repo, policy), ("main", before[0]))
+        git(repo, "update-ref", "refs/remotes/origin/main", remote_tip)
+        conn = db.connect(self.db_path)
+        try:
+            with db.write_txn(conn):
+                mappings = db.get_setting(conn, "project_mappings")
+                mappings["items"]["fixture-project-feedback"]["automation"] = policy
+                db.set_setting(conn, "project_mappings", mappings)
+        finally:
+            conn.close()
+        result = self.start()
+        conn, task, payload = self.stored(result)
+        try:
+            workspace = task_workspace.verify_plan_workspace(task, payload)
+            self.assertEqual(git(workspace, "rev-parse", "HEAD"), remote_tip)
+            self.assertEqual(core.delivery_of(task)["base_sha"], remote_tip)
+        finally:
+            conn.close()
+        self.assertEqual(before, (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain")))
+
     def test_new_local_task_freezes_head_and_preserves_primary(self):
         repo = self.repository()
         before = (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"))

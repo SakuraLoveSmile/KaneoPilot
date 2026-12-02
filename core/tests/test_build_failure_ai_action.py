@@ -348,6 +348,7 @@ class BuildFailureActionTest(BuildFailureFixture):
             comments.append(dict(id="new-build-pr-comment", content=content)); return comments[-1]
         identity = dict(task_id=self.task_id, request_id=claimed["request_id"], run_id=claimed["run_id"], expected_execution_run_id=self.run)
         with patch.object(git_delivery, "github_repository", side_effect=lambda url, **kw: "owner/repo" if url == str(self.bare) else parser(url, **kw)), \
+             patch.object(gh_client, "require_pr_base_history"), \
              patch.object(gh_client, "pr_list", return_value=[]), patch.object(gh_client, "pr_create", return_value=new_pr) as create, \
              patch.object(remote, "find_marker_comment", side_effect=find), patch.object(remote, "post_comment", side_effect=post):
             result = self.call("delivery-publish", identity)
