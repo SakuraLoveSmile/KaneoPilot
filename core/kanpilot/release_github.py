@@ -92,6 +92,10 @@ def jobs(repo,run_id,attempt):
     return _pages('repos/'+gh_client._repo(repo)+'/actions/runs/'+str(run_id)+'/attempts/'+str(attempt)+'/jobs','jobs')
 
 
+def all_run_jobs(repo, run_id):
+    return _pages(f'repos/{gh_client._repo(repo)}/actions/runs/{run_id}/jobs?filter=all', 'jobs')
+
+
 def _plain_log(content):
     # Logs may contain terminal colours/hyperlinks, but never execute them in readers.
     content=re.sub(r'(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)','',content)

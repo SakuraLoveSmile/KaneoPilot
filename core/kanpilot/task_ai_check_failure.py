@@ -1,7 +1,7 @@
 """One explicitly authorized repair of the checks that block a PR merge."""
 import re
 
-from . import core, db, exec_config, gh_client, git_delivery, release_github, util
+from . import check_rounds, core, db, exec_config, gh_client, git_delivery, release_github, util
 
 KIND = "check_failure"
 TITLE = "修复失败的检查"
@@ -20,7 +20,6 @@ def _is_pass(line):
 _SIGNAL = re.compile(
     r"##\[error\]|❌|✗|\bFAILED\b|\bFailure\b|\bError\b|\berror:|Exception|"
     r"AssertionError|Traceback|panic:|Unhandled|Expected:|Actual:")
-_RUN_URL = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/(\d+)/job/(\d+)$")
 _FAILED_RUN = ("failure", "timed_out", "cancelled", "action_required", "startup_failure")
 
 
@@ -58,9 +57,7 @@ def _failing(pr, repo):
             continue
         name = gh_client.redact(str(check.get("name") or "未命名检查"))[:120]
         workflow = gh_client.redact(str(check.get("workflowName") or ""))[:80]
-        match = _RUN_URL.match(str(check.get("detailsUrl") or ""))
-        run_id = int(match.group(2)) if match and match.group(1) == repo else None
-        job_id = int(match.group(3)) if match and match.group(1) == repo else None
+        run_id, job_id = check_rounds.job_ids(check.get("detailsUrl"), repo)
         failing.append(dict(name=name, workflow=workflow, conclusion=str(check.get("conclusion")),
                             run_id=run_id, job_id=job_id))
     if not failing:

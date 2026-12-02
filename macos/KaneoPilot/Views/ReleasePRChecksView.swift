@@ -39,11 +39,7 @@ private struct PRChecksSnapshot: Decodable {
     }
 }
 
-private struct PRCheck: Decodable, Identifiable {
-    struct ID: Hashable {
-        let workflow: String?
-        let name: String
-    }
+private struct PRCheck: Decodable {
     let workflow: String?
     let name: String
     let state: String
@@ -54,7 +50,6 @@ private struct PRCheck: Decodable, Identifiable {
     let startedAt: String?
     let completedAt: String?
 
-    var id: ID { ID(workflow: workflow, name: name) }
     var outcome: CheckOutcome {
         switch conclusion {
         case "SKIPPED": return .skipped
@@ -225,7 +220,7 @@ private struct CheckWorkflow: View {
     var body: some View {
         DisclosureGroup(isExpanded: Binding(get: { expansion ?? expandByDefault }, set: { expansion = $0 })) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(checks) { check in
+                ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
                     HStack(spacing: Spacing.s) {
                         let style = check.outcome.style
                         Image(systemName: style.icon).foregroundStyle(style.color).frame(width: Spacing.l)
