@@ -1,6 +1,6 @@
 # KP-BR01 软件创建任务分支使用标准命名
 
-- 当前状态：实现中。2026-12-02 接入现行开发版，见文末。
+- 当前状态：待体验。开发版 `v0.6.2-dev.533` 已发布，随包核心的建分支流程已实测。
 
 ## 2026-11-12 首次实现
 
@@ -55,3 +55,7 @@
 - 手动规划和自动接收共用首次预留名，任务改标题、跨日或等待用户选择基线时可以复用。评审恢复、构建修复、执行合同、PR 合并后的本地收尾、迁移和保留期验证均识别登记分支。既有分支、已确认的修复和旧执行合同按原身份继续使用。
 - 临时 Git 仓库、隔离 SQLite 和假外部服务覆盖首次创建、旧分支接续、改标题/跨日重试、自动转手动选择基线、构建修复独立分支及合并收尾。新增预览检查验证分支类型，操作 ID 的后缀由已确认记录核验。新旧命名均执行原有归属、基线、拒绝覆盖和远端保留断言。
 - 本机使用 Python 3.11 实测。工作区、命名、评审处置、迁移、保留期与合并收尾一组通过 163 项；构建修复断言放到已确认的冻结记录后，完整文件通过 22 项；新增 PR 合并登记用例通过。执行合同、自动接收与交付演练一组通过 245 项。各组存在重叠。此前命名和 Git 检查一组通过 98 项，另有 6 项既有跳过。
+
+- [功能 PR #38](https://github.com/SakuraLoveSmile/KaneoPilot/pull/38) 从 `56b72e1` 合入 `dev@93afddc`。推送检查的 Android 作业首次下载 Maven 依赖遇到 HTTP 429，重跑后通过。PR 与推送检查均通过。[项目约定 PR #37](https://github.com/SakuraLoveSmile/KaneoPilot/pull/37) 合入 `main@0393fd8`，本地主仓库已同步，两条分支的 AGENTS.md 内容相同。
+- [Packages #533](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/46825237005) 使用合并提交发布了[开发版 v0.6.2-dev.533](https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.533)。17 个作业成功，包括 Python 3.11/3.13 十个分片、桌面夹具、两端打包、原生平台和发布。可选会话探针按条件跳过。注释标签指向 `93afddc0ade589cffa61f7bfbd70eee9bd3ff2e4`，四项资产均已下载并与 GitHub digest 核对，两端包另与 manifest 和 SHA256SUMS 核对。
+- 本机只读挂载发布 DMG，通过应用签名校验。使用**包内 Python 和调度核心**、临时 SQLite/仓库和模拟 Kaneo，从 `prepare-plan-input` 到 `start-plans`，标题 `fix: Login Timeout` 实际创建了 `fix/20261202-namingsmoke0001-login-timeout`，Git 检出名与 SQLite 登记一致，主检出仍为 `main`。本次未覆盖已安装客户端的界面操作、真实业务任务或 Android 真机；等待用户体验。
