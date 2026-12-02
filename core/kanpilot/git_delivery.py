@@ -15,7 +15,7 @@ from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
-from . import constants, util
+from . import branch_naming, constants, util
 
 
 class GitDeliveryError(Exception):
@@ -374,9 +374,11 @@ def _task_id(task_id):
         raise GitDeliveryError("worktree_invalid", "任务标识必须为 8 至 64 位小写字母或数字")
 
 
-def prepare_branch_worktree(repo, task_id, *, base_branch, worktrees_root, initial_head_sha=None) -> dict:
+def prepare_branch_worktree(repo, task_id, *, base_branch, worktrees_root, initial_head_sha=None, branch=None) -> dict:
     _task_id(task_id)
-    branch = constants.DELIVERY_BRANCH_PREFIX + task_id
+    branch = branch or branch_naming.new_branch(task_id)
+    if not branch_naming.matches(branch, task_id):
+        raise GitDeliveryError("worktree_invalid", "分支与任务编号不符")
     base, sha = _plan_base(repo, base_branch, task_branch=branch, reviewed=initial_head_sha is not None)
     head = sha
     if initial_head_sha is not None:
@@ -430,7 +432,7 @@ def _local_task_id(task_id):
 
 
 def prepare_local_branch_worktree(repo, task_id, *, worktrees_root, base_sha=None, base_branch=None,
-                                  mode="manual", initial_head_sha=None) -> dict:
+                                  mode="manual", initial_head_sha=None, branch=None) -> dict:
     """Freeze committed local HEAD without fetching or copying primary changes."""
     _local_task_id(task_id)
     try:
@@ -439,7 +441,9 @@ def prepare_local_branch_worktree(repo, task_id, *, worktrees_root, base_sha=Non
         sha = _value(["rev-parse", "--verify", (base_sha or "HEAD") + "^{commit}"], repo)
         head = _value(["rev-parse", "--verify", initial_head_sha + "^{commit}"], repo) if initial_head_sha else sha
         base = base_branch or _value(["rev-parse", "--abbrev-ref", "HEAD"], repo)
-        branch = constants.DELIVERY_BRANCH_PREFIX + task_id
+        branch = branch or branch_naming.new_branch(task_id)
+        if not branch_naming.matches(branch, task_id):
+            raise GitDeliveryError("worktree_invalid", "分支与任务编号不符")
         path = Path(worktrees_root).expanduser().resolve() / task_id / "run"
         _git(["check-ref-format", "--branch", branch], repo, 10)
         refs = _value(["for-each-ref", "--format=%(refname)",

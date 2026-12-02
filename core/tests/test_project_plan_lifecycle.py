@@ -42,13 +42,13 @@ def project(tmp_path, monkeypatch):
         conn.close()
 
 
-def plan_and_merge(project):
+def plan_and_merge(project, branch=None):
     repo, conn, tid, unified = project
     root = pool.project_root(conn, repo, tid)
     assert root == unified / repo.name / "managed-worktrees"
     assert pool.project_root(conn, repo.with_name("Music"), "other") != root
     run = root / tid / "run"
-    branch = "kaneo/" + tid
+    branch = branch or "kaneo/" + tid
     git(repo, "worktree", "add", "-qb", branch, str(run), "main")
     for stage in ("plan", "review"):
         lease = pool.acquire(conn, repo, task_id=tid, stage=stage, holder_id=stage, sha="HEAD")
@@ -81,9 +81,10 @@ def plan_and_merge(project):
     return frozen, rel, run, identity
 
 
-def test_merge_cleanup_preserves_plan_and_remote(project):
+@pytest.mark.parametrize("branch", ["kaneo/task01", "fix/20261202-task01-login-timeout"])
+def test_merge_cleanup_preserves_plan_and_remote(project, branch):
     repo, conn, tid, _ = project
-    frozen, rel, run, identity = plan_and_merge(project)
+    frozen, rel, run, identity = plan_and_merge(project, branch)
     remote = repo.with_name("origin.git")
     git(repo, "init", "--bare", str(remote))
     git(repo, "remote", "add", "origin", str(remote))

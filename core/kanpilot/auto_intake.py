@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import worktree_pool
+from . import branch_naming, worktree_pool
 from . import automation_policy, cli, constants, core, db, planner_config, planner_inputs, project_config, remote, util
 
 _TRANSIENT = {"remote_unavailable", "git_transient"}
@@ -241,10 +241,13 @@ def _submit(conn, db_path, task_id, policy, now, expected, *, wanted=False, cand
             prepared = _retry_input(conn, task, expected)
         if wanted and not delivery.get("branch"):
             initial = task_workspace.review_fix_head(conn, task, allow_pending=True) if task["plan_kind"] == "review_fix" else None
+            root = worktree_pool.project_root(conn, task["repository"], task_id)
             delivery = git_delivery.prepare_branch_worktree(task["repository"], task_id,
                        base_branch=policy.get("delivery_base"),
+                       branch=branch_naming.reserve(conn, task_id, task["repository"], task,
+                           worktrees_root=root),
                        initial_head_sha=initial,
-                       worktrees_root=worktree_pool.project_root(conn, task["repository"], task_id))
+                       worktrees_root=root)
             adopted = bool(delivery.pop("adopted", False))
             if delivery.get("branch"):
                 delivery["mode"] = "pr"
@@ -262,10 +265,13 @@ def _submit(conn, db_path, task_id, policy, now, expected, *, wanted=False, cand
             meta = db.planner_input_manifest(row)["task"]
             initial = (task_workspace.review_fix_head(conn, task, allow_pending=True)
                        if task is not None and task["plan_kind"] == "review_fix" else None)
+            root = worktree_pool.project_root(conn, meta["repository"], task_id)
             delivery = git_delivery.prepare_branch_worktree(meta["repository"], task_id,
                        base_branch=policy.get("delivery_base"),
+                       branch=branch_naming.reserve(conn, task_id, meta["repository"], task if task is not None else meta,
+                           worktrees_root=root),
                        initial_head_sha=initial,
-                       worktrees_root=worktree_pool.project_root(conn, meta["repository"], task_id))
+                       worktrees_root=root)
             adopted = bool(delivery.pop("adopted", False))
             if delivery.get("branch"):
                 delivery["mode"] = "pr"
