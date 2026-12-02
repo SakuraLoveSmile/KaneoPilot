@@ -11,7 +11,7 @@ Worktree-Root: /Users/sakurasep/Documents/Code/Project/Project Worktree/personal
 
 ## 统一开发流程（2026-10-24）
 
-- 项目标识：`personal-kaneopilot`。整项工作使用项目内唯一任务编号，已有外部编号优先；计划内 T1/T2 是步骤编号。新 worktree 使用 `/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/<YYYYMMDD>-<type>-<task-id>-<slug>/`，分支使用 `<type>/<YYYYMMDD>-<task-id>-<slug>`。日期取创建时台北日期，跨天不改；英文段小写连字符。已有工作树、自动化运行资源不迁移或改名。
+- 项目标识：`personal-kaneopilot`。整项工作使用项目内唯一任务编号，已有外部编号优先；计划内 T1/T2 是步骤编号。新 worktree 使用 `/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/<YYYYMMDD>-<type>-<task-id>-<slug>/`，分支使用 `<type>/<YYYYMMDD>-<task-id>-<slug>`。日期取创建时台北日期，跨天不改；英文段小写连字符。已有工作树、自动化运行资源不迁移或改名。`dev` 是常驻集成分支（不受任务分支命名约束）：未发布改动先合入 `dev`，从它发开发版验证，验证通过后再回 `main`。
 - 一任务一份权威记录，优先复用已有计划，新记录放 `docs/plans/`。写清目标与范围、已确认决定、分支/worktree/合入目标、验收场景、代码版本、实测与未验证项、遗留及必要运行资源。恢复前核对路径、HEAD、索引、未提交改动与下一步，旧的通过记录不能直接当成当前结果。
 - 普通实现选择自主完成；超出授权的业务、公共接口、重要兼容、数据或费用变化先说明影响并解决决定。不顺手扩大重构，不为迁就实现改验收目标。
 - 正式提交围绕一个可解释的功能变化，说明行为前后差异、原因、关键实现和实际验证；暂存前后核对范围，保留无关改动。提交、推送、合并、发布、生产操作沿已有授权，本段不新增操作权限。
@@ -31,7 +31,8 @@ Worktree-Root: /Users/sakurasep/Documents/Code/Project/Project Worktree/personal
  - 普通项目统一使用 `live` 新引擎；历史 Legacy/Shadow/缺省配置按 protocol §5.27.7 迁移。自动处理与暂停由既有开关控制。CLI 只保留显式 `shadow + force` 的无业务推进诊断；不再运行 Legacy。当前实施记录见 docs/plans/kp-e01-live-engine.plan.md，未完成实机验收/生产切换不声称已上线。
  - 验证由固化的执行端运行，Pilot 只核对报告与证据并推进状态。Plus verdict 沿 protocol §5.27.11；Codex CLI 沿 §5.31，统一核对结构化报告、原生命令退出码和源码快照。冻结计划的每条 verify 必须有通过记录，源码快照排除 `.pi/**` 与交付构建产物；任何入口均不得在 Pilot 本地代跑 verify。旧转录证据回执仅留审计，不因历史模式降低验证门禁。 受阻 Pi Goal 的显式用户接受按 protocol §5.23.12：仅作为独立评审准入授权，保持未验证和原缺项，不作为验证通过或直接完成的凭据。
  - 外部副作用先写 `runtime_operations` 回执再执行；远端写只经核心命令；服务端无 CAS，不声称本地锁阻止远端竞争。
-- **修复完成即发测试版（2026-11-08 用户固定流程）**：缺陷修复完成且适用验证通过后，推送任务分支并以 `channel=test` 手动触发 `Packages`，发布 `vX.Y.Z-test.<run>` GitHub 预发布（不进入 latest；客户端需开启「接收测试版」）。此后不再逐次询问是否发测试版；正式版本仍由维护者明确定版本，按 annotated `vX.Y.Z` 标签发布。发布说明写明用户可见变化、修复与恢复方式，发布标签与 run 记入任务记录。
+- **修复完成即发开发版（2026-11-27 起取代测试版流程）**：缺陷修复完成且适用验证通过后，把任务分支合入并推送 `dev`，用 `gh workflow run packages.yml --ref dev -f channel=dev -f base_version=0.6.2 -f notes='…'` 发布 `vX.Y.Z-dev.<run>` GitHub 预发布（不进入 latest；客户端把更新通道切到「开发版」才收到）。此后不再逐次询问是否发开发版；正式版本仍由维护者明确定版本，按 annotated `vX.Y.Z` 标签发布。发布说明写明用户可见变化、修复与恢复方式，发布标签与 run 记入任务记录。
+- **两档更新线**：客户端只有「正式版（main）」与「开发版（dev）」两档。任务分支的 `-test.N` 预发布不再发布、也不被任何通道接收（历史 Release 保留供查阅）；Android 目前只有正式版通道，会忽略 `-dev.N`。
  
  ## 布局与归属
  
@@ -50,7 +51,7 @@ Worktree-Root: /Users/sakurasep/Documents/Code/Project/Project Worktree/personal
  - 集成测试：`python3 -m pytest tests -q`。
  - 调度台集成演练：`python3 -m pytest tests/rehearsal -q`。
  - 编译、签名、打包与 Swift/Android 编译检查仅走云端 Packages；本地可运行无需编译的 Python 隔离检查和包核验。本会话用户约定优先于旧分支中的本地构建条款。
- - 云端构建与发布：使用 GitHub 托管 Actions 的 `Packages` 工作流；分支手动构建用 `gh workflow run packages.yml --ref <branch>`；测试版用 `-f channel=test -f notes='<发布说明>'`（省略 `base_version` 时自动取最新稳定版的下一 patch），以 `gh run watch <run-id> --exit-status` 等待后用 `gh release view vX.Y.Z-test.<run>` 核对预发布与资产；正式 Release 按 `docs/build-release.md` 的 annotated 稳定标签流程。
+ - 云端构建与发布：使用 GitHub 托管 Actions 的 `Packages` 工作流；分支手动构建用 `gh workflow run packages.yml --ref <branch>`；开发版用 `gh workflow run packages.yml --ref dev -f channel=dev -f base_version=0.6.2 -f notes='<发布说明>'`，以 `gh run watch <run-id> --exit-status` 等待后用 `gh release view vX.Y.Z-dev.<run>` 核对预发布与资产；正式 Release 按 `docs/build-release.md` 的 annotated 稳定标签流程。
  - 自动接收：`cd core && python3 -m kanpilot.auto_intake`；只读预览加 `--dry-run`。调度每 20 秒检查，intake 每 300 秒。
  - 引擎长驻：`engine run`（DB 级单实例租约+心跳+退避重启，见 protocol §5.27）。
  - 引擎状态：`engine status`（只读，见 protocol §5.27）。
