@@ -28,12 +28,12 @@ bash scripts/build_local_macos.sh --preview 1180x760 dark
 
 | 触发方式 | 检查与产物 | 发布行为 |
 | --- | --- | --- |
-| 分支 push / PR | Python 隔离检查通过后，两端分别检查并生成 Debug APK、Apple Silicon（arm64）DMG | 不创建 Release |
+| 推送到 `dev` 或 `main`，或创建、重新打开、更新 PR | 运行 Python 隔离检查和平台检查，生成 Debug APK、Apple Silicon（arm64）DMG | 不创建 Release |
 | Actions → Packages → Run workflow，选择分支（`channel=preview`，默认） | 与分支构建相同；版本为 `0.0.0`，build 为 run number | 不创建 Release；手动选择标签会被拒绝 |
 | Actions → Packages → Run workflow，选择 `dev` 分支，`channel=dev` | 固定密钥签名 APK、arm64 DMG，版本为 `X.Y.Z-dev.<run number>` | 全部必需 job 成功后创建注释标签并发布 **GitHub 预发布**（开发版），不会成为 latest；客户端把更新通道切到「开发版」才会收到，见[开发版通道](#开发版通道) |
 | 推送合规的 annotated `vX.Y.Z` 标签 | 固定密钥签名 APK、arm64 DMG，版本由标签注入 | 全部必需 job 成功后发布正式 Release |
 
-同一分支较新的 push 会取消较旧的 push 运行（PR 同理）；手动运行（可能正在发布开发版）和标签运行从不被取消。只改 `docs/plans/**` 的分支 push 不启动运行，手动运行与标签推送不受这条过滤影响。
+任务分支通过 PR 自动验证。开 PR 前需要预览包时，可在 Actions 中手动选择该分支。推送到 `dev` 或 `main` 时，只改 `docs/plans/**` 会跳过构建。同一分支或同一 PR 的新运行会取消对应的旧运行。手动构建与标签发布独立运行。
 
 也可使用 GitHub CLI 请求分支构建：
 

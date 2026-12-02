@@ -55,6 +55,10 @@ def uploads(job):
 
 
 class PackagesWorkflowTests(unittest.TestCase):
+    def test_task_branches_run_on_pull_request_and_only_dev_and_main_run_on_branch_push(self):
+        self.assertCountEqual(TRIGGERS["push"]["branches"], ["dev", "main"])
+        self.assertIsNone(TRIGGERS["pull_request"])
+
     def test_pushed_prerelease_tags_never_start_a_run(self):
         self.assertEqual(TRIGGERS["push"]["tags"], ["v*", "!v*-test.*", "!v*-dev.*"])
 
