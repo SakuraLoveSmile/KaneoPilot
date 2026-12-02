@@ -98,6 +98,7 @@ class BuildFailureActionTest(BuildFailureFixture):
         assert value["source_pr_number"] == 7 and value["source_pr_url"] == self.pr["url"]
         assert value["head_sha"] == value["base_sha"] == self.target
         assert value["branch"] != self.branch and value["workflow_attempt"] == 1
+        assert value["branch"].startswith("fix/")
         assert before == snapshot()
         assert subprocess.run(["git", "-C", str(self.repo), "cat-file", "-e", self.target], capture_output=True).returncode != 0
         assert action.projection(self.conn, self.task(), self.ctx.now)["kind"] == "build_failure"
@@ -110,6 +111,8 @@ class BuildFailureActionTest(BuildFailureFixture):
         self.start(candidate)
         assert self.start(candidate)["already_started"]
         fix = core.review_repair_of(self.task())
+        assert fix["branch"] == candidate["branch"]
+        assert fix["branch"].endswith("-" + self.task_id + "-build-" + fix["action_id"][:16])
         assert fix["source_worktree_path"] == str(self.source_tree) and fix["source_head_sha"] == self.source_head
         assert fix["worktree_path"] != str(self.source_tree)
         assert "ghp_secretfixture" not in util.jdump(fix)

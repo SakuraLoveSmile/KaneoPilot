@@ -113,7 +113,7 @@ def _sweep_task(ctx, task_id, rows, days):
         return {"task_id": task_id, "deleted": [], "archived": None, "forgotten": True}
     for row in rows:
         try:
-            path = worktree_pool._validate(row)
+            path = worktree_pool._validate(row, conn=ctx.conn)
             if worktree_pool._git(path, "status", "--porcelain=v1", "-z",
                                   "--untracked-files=all"):
                 raise util.KanpilotError("worktree_invalid", "阶段树有未登记改动")

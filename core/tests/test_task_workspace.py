@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import KanpilotTestCase
-from kanpilot import auto_intake, automation_policy, cmd_dispatch, core, db, git_delivery, pi_desktop_planner, planner_inputs, task_workspace, util, worktree_pool, planner_runner
+from kanpilot import auto_intake, automation_policy, branch_naming, cmd_dispatch, core, db, git_delivery, pi_desktop_planner, planner_inputs, task_workspace, util, worktree_pool, planner_runner
 
 
 def git(repo, *args):
@@ -159,6 +159,9 @@ class TaskWorkspaceTest(KanpilotTestCase):
             self.assertEqual(task["status"], "needs_user")
             self.assertIsNone(db.active_request_for_key(conn, "plan:" + task_id))
             self.assertFalse(core.delivery_of(task).get("branch"))
+            reservation = db.get_setting(conn, "task_branch_name:" + task_id)
+            self.assertTrue(branch_naming.matches(reservation["branch"], task_id))
+            db.update_task(conn, task_id, util.now_iso(), title="fix: Changed after intake")
         prompt = self.start(task_id)
         item = {"input_id": prompt["input_id"], "base_choice": dict(prompt["base_candidates"], source="local")}
         result = self.call("start-plans", {"items": [item]})["results"][0]
@@ -169,6 +172,7 @@ class TaskWorkspaceTest(KanpilotTestCase):
             self.assertEqual(core.automation_of(task)["plan_attempts"], 1)
             self.assertEqual(payload["delivery_mode"], "pr")
             self.assertEqual(payload["delivery_head_sha"], local)
+            self.assertEqual(core.delivery_of(task)["branch"], reservation["branch"])
             self.assertEqual(cmd_dispatch._ensure_worktree(task, task_id, "run", conn),
                              (Path(payload["plan_cwd"]), "branch"))
         finally:
@@ -181,6 +185,8 @@ class TaskWorkspaceTest(KanpilotTestCase):
         conn, task, payload = self.stored(result)
         try:
             delivery = core.delivery_of(task)
+            self.assertTrue(branch_naming.matches(delivery["branch"], task["task_id"]))
+            self.assertTrue(delivery["branch"].startswith("feat/"))
             self.assertEqual(delivery["workspace_version"], 1)
             self.assertEqual(delivery["mode"], "manual")
             self.assertEqual(delivery["base_sha"], before[0])
@@ -242,7 +248,7 @@ class TaskWorkspaceTest(KanpilotTestCase):
         rejected = self.start()
         self.assertEqual(rejected["code"], "worktree_invalid")
         repo = self.repository()
-        git(repo, "branch", "kaneo/newlocaltask0002")
+        git(repo, "branch", branch_naming.new_branch("newlocaltask0002", {"title": "task newlocaltask0002"}))
         rejected = self.start("newlocaltask0002")
         self.assertEqual(rejected["code"], "worktree_invalid")
         conn = db.connect(self.db_path)

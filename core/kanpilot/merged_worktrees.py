@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import cmd_worktree as audit
-from . import constants, core, db, git_delivery, release_delivery, release_verification, runtime_operations, util, worktree_pool as pool
+from . import branch_naming, constants, core, db, git_delivery, release_delivery, release_verification, runtime_operations, util, worktree_pool as pool
 
 KEY = "local_worktree_closeout"
 SCOPE = "merged-worktree-closeout"
@@ -47,7 +47,7 @@ def _inventory(conn, task, identity):
     tid = task["task_id"]
     root = pool.project_root(conn, repo, tid).resolve()
     run = Path(identity["path"])
-    _require(identity["branch"] == "kaneo/" + tid and run == root / tid / "run",
+    _require(branch_naming.matches(identity["branch"], tid) and run == root / tid / "run",
              "执行工作树与标准任务分支登记不符")
     result = {}
     for slot in conn.execute("SELECT * FROM worktree_slots WHERE task_id=?", (tid,)):

@@ -278,6 +278,17 @@ class DeliveryPR(KanpilotTestCase):
         self.assertEqual(core.delivery_of(self.task())["merged_at"], self.pr("MERGED")["mergedAt"])
         self.assertEqual(self.ctx.conn.execute("SELECT count(*) FROM events WHERE kind='pr_merged'").fetchone()[0], 1)
 
+    def test_merged_standard_branch_enrolls_registered_worktree_for_closeout(self):
+        name = "fix/20261202-task1234-login-timeout"
+        git(self.delivery["worktree_path"], "branch", "-m", name)
+        self.update(branch=name, pr_number=7, pushed_sha=self.delivery["head_sha"])
+        pr = self.pr("MERGED", headRefName=name)
+        with patch.object(gh_client, "pr_view", return_value=pr):
+            self.assertEqual(self.sync()["outcome"], "merged")
+        receipt = core.delivery_of(self.task())["local_worktree_closeout"]
+        self.assertEqual(receipt["branch"], name)
+        self.assertEqual(receipt["path"], self.delivery["worktree_path"])
+
     def test_sync_kaneo_done_skips_gh(self):
         self.update(pr_number=7, pushed_sha=self.delivery["head_sha"])
         with patch.object(remote, "get_task", side_effect=self.outside("get_task", {"task": {"status": "done"}})):

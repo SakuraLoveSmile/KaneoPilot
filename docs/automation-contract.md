@@ -383,7 +383,7 @@ diff 超过 400KB 时只附 `--stat`，并注明「请在只读工作树中查�
     "last_skip": {"reason": "budget", "at": "..."}
   },
   "delivery": {
-    "mode": "pr", "branch": "kaneo/<id>", "worktree_path": "...",
+    "mode": "pr", "branch": "fix/20261202-task1234-login-timeout", "worktree_path": "...",
     "base_branch": "main", "base_sha": "...", "head_sha": "...",
     "commits": [{"execution_run_id": "...", "sha": "...", "at": "...", "files": 3, "fix_round": 0}],
     "pushed_sha": null, "pr_number": null, "pr_url": null, "pr_state": null,
