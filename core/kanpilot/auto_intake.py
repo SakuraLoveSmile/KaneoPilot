@@ -90,6 +90,10 @@ def _failure(conn, task_id, now, policy, code, message, *, input_id=None, delive
                                           (task_id,)).fetchone():
             return  # A new owner appeared while retry evidence was being read.
         task = db.get_task(conn, task_id)
+        if code == "plan_base_choice_required" and (db.get_setting(conn, "task_workspace_preparing:" + task_id)
+                or (task is not None and (core.delivery_of(task).get("branch") or task["status"] != "needs_plan"))
+                or conn.execute("SELECT 1 FROM requests WHERE task_id=? LIMIT 1", (task_id,)).fetchone()):
+            return  # A concurrent user submission already owns this planning decision.
         if task is None and manifest:
             task = planner_inputs._import_task(conn, now, manifest, actor="automation", source_path=source_path)
         if task is None or not db.task_is_active(task) or task["auto_advance_paused"] or core.automation_of(task).get("manual_takeover"):
@@ -283,6 +287,8 @@ def _submit(conn, db_path, task_id, policy, now, expected, *, wanted=False, cand
         return {"task_id": task_id, "request_id": response["request_id"]}
     except (util.KanpilotError, git_delivery.GitDeliveryError) as exc:
         code, message = exc.code, exc.message
+        if code == "plan_base_choice_required":
+            message += " 请在 Mac 规划面板勾选此任务，点击「开始规划」后选择版本。"
         if code == "review_fix_waiting":
             return {"task_id": task_id, "reason": code}
         if wanted and code == "conflict" and "远端需求" in message:

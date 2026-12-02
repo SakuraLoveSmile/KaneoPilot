@@ -15,6 +15,7 @@ NOW = "2026-10-18T12:00:00+00:00"
 def fix(tmp_path, tmp_env):
     repo = make_repo(tmp_path / "git")
     base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-b", "kaneo/source123")
     (repo / "reviewed.txt").write_text("reviewed code\n")
     git(repo, "add", "reviewed.txt")
     git(repo, "commit", "-m", "reviewed source")

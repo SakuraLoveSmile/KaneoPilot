@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import (
-    automation_policy, bridge, cmd_archive, codex_planner, constants, core, db, planner_config, project_config, remote, util, task_workspace,
+    automation_policy, bridge, cmd_archive, codex_planner, constants, core, db, git_delivery, planner_config, project_config, remote, util, task_workspace,
 )
 
 # --------------------------------------------------------------- 附件识别
@@ -823,6 +823,14 @@ def _submit_one(conn, now: str, item: dict, prepared=None) -> dict:
                 or manifest.get("review_remediation") != remediation):
             return {"task_id": task_id, "code": "conflict",
                     "error": prepared.get("remediation_error") or "修复处置材料或身份已变化，请重新准备"}
+    choice = item.get("base_choice")
+    if choice is not None:
+        resolved = (prepared.get("task_workspace") or {}).get("delivery") or (core.delivery_of(task) if task else {})
+        source = choice.get("source") if isinstance(choice, dict) else None
+        util.require(source in ("local", "remote") and resolved.get("base_sha")
+                     and resolved["base_sha"] == choice.get(source + "_sha")
+                     and resolved.get("base_branch") == choice.get("branch"),
+                     "该任务的规划基线已经变化，请刷新后重试", "conflict")
     authorization = item.get("automation")
     actor = "automation" if authorization is not None else "user"
     if authorization is not None and (not isinstance(authorization, dict) or authorization.get("authorized_by") != "automation"):
@@ -911,9 +919,14 @@ def _submit_one(conn, now: str, item: dict, prepared=None) -> dict:
     elif task["status"] not in ("needs_plan",):
         # needs_user 等：允许规划重试（材料已确认）；其余状态由前面拦截。
         if task["status"] == "needs_user":
+            resolved_base = task["failure_code"] == "plan_base_choice_required" and prepared.get("task_workspace")
+            if resolved_base and core.is_automation_managed(task):
+                attempts = core.automation_of(task).get("plan_attempts", 0)
+                core.update_automation(conn, task, now, last_skip=None, plan_wanted=False, plan_attempts=attempts + 1)
             core.transition_task(
                 conn, task, "needs_plan", now, actor,
                 detail={"via": "start-plans replan"},
+                **(core.clear_block_fields() if resolved_base else {}),
             )
             task = db.require_task(conn, task_id)
         else:
@@ -1261,7 +1274,8 @@ def _prepare_submission(conn, item):
         repository = meta.get("repository") or (task["repository"] if task is not None else "")
         if repository and Path(repository).expanduser().resolve() == Path(mapping["repository"]).expanduser().resolve():
             prepared["task_workspace"] = task_workspace.prepare_for_submission(
-                conn, row["task_id"], repository, task, release_policy=automation_policy.policy_for(conn, project_id))
+                conn, row["task_id"], repository, task, release_policy=automation_policy.policy_for(conn, project_id),
+                base_choice=item.get("base_choice"))
     return prepared
 
 
@@ -1304,6 +1318,9 @@ def start_plans(ctx, payload: dict, *, expected_retry=None) -> dict:
                 result = _submit_one(conn, now, item, prepared)
                 if result.get("error"):
                     raise _SubmissionRejected(result)
+        except git_delivery.PlanBaseChoiceRequired as exc:
+            result = {"task_id": _item_task_id(conn, item), "input_id": item.get("input_id"),
+                      "code": exc.code, "error": exc.message, "base_candidates": exc.candidates}
         except _SubmissionRejected as exc:
             result = exc.result
         except util.KanpilotError as exc:

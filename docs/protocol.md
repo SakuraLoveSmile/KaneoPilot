@@ -170,6 +170,8 @@ kanpilot <command> [--json '<payload>'] [--db <path>]
 | `reconcile-execution-question` | 桌面/核心 | 只读 Plus、核心结算送达与问题状态（§5.28） |
 | `stop-execution` | 桌面/核心 | 收据先行停止当前轮次，观察终态再结算（§5.28） |
 
+首次规划遇到基线选择时，单项返回 `code=plan_base_choice_required`、`input_id` 及 `base_candidates:{branch,local_sha,remote_sha}`，离线时 `remote_sha=null`。确认后以同一份材料重提，`base_choice` 原样携带三个候选字段与 `source:local|remote`。省略选择即重新探测。流程与适用项目见 [交付契约](release-contract.md)。
+
 ## 4. 通用行为
 
 ### 4.1 幂等与去重
@@ -880,7 +882,7 @@ worker 把 `pi --mode json` 的 JSONL 帧映射为 `events.jsonl`，每行 `{"v"
 |---|---|---|
 | `fetch-todos` | `{}` | `{fetched_at, items[]}`；复用 bridge 分页读取每个 To Do 的描述/评论/关系/活动。每项含 `task_id/title/project_id/project_name/requirements_sha256/source_sha256/kaneo_status/repository/local_status/attachments[]/selectable/blocked_reason`。不导入任务、不创建请求。 |
 | `prepare-plan-input` | `{task_id, expected_requirements_sha256, local_paths[], supplement, excluded_remote_ids[]}` | 重新获取该任务（bridge `get-task` 核验需求哈希）→ 建不可变材料目录 → `{input_id, input_sha256, files[], issues[], can_start}`。不入队、不调用模型。 |
-| `start-plans` | `{items: [{input_id, input_sha256, expected_plan_sha256?, planner_method?}]}`（v3：`planner_method` ∈ `builtin|spec_plan`，缺省 `builtin`，见 §5.23.2） | 每任务独立提交 → `{results: [{task_id, request_id?, deduplicated?, code?, error?, waiting_reason?}]}`。只有成功项进入规划队列。 |
+| `start-plans` | `{items: [{input_id, input_sha256, expected_plan_sha256?, planner_method?, base_choice?}]}`（v3：`planner_method` ∈ `builtin|spec_plan`，缺省 `builtin`，见 §5.23.2） | 每任务独立提交 → `{results: [{task_id, request_id?, deduplicated?, code?, error?, waiting_reason?}]}`。只有成功项进入规划队列。 |
 
 规则：
 

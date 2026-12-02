@@ -17,7 +17,16 @@ import Foundation
                                  requirementsSha256: nil, sourceSha256: nil, inputDir: nil)
     }
 
-    static func main() {
+    static func main() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let offline = Data(#"{"input_id":"one","base_candidates":{"branch":"dev","local_sha":"abc","remote_sha":null}}"#.utf8)
+        let result = try decoder.decode(StartPlanResult.self, from: offline)
+        let choice = result.baseCandidates!.choice("local")
+        check(result.inputId == "one" && choice["branch"] as? String == "dev"
+              && choice["local_sha"] as? String == "abc" && choice["remote_sha"] is NSNull
+              && JSONSerialization.isValidJSONObject(choice), "offline consent binds the exact displayed candidate")
+
         var state = PlanPreparation()
         check(!state.canStart, "unprepared task cannot start")
         let first = state.begin()!
