@@ -46,12 +46,14 @@ def reserve(conn, task_id, repository, task=None, *, worktrees_root=None):
     key = "task_branch_name:" + task_id
     repository = str(Path(repository).expanduser().resolve())
     candidate = None
-    if db.get_setting(conn, key) is None and worktrees_root is not None:
+    if worktrees_root is not None:
         # Upgrade recovery: old auto intake may have created Git state before
         # persisting delivery. Reuse only the exact old task tree, then let the
         # normal adoption checks reject dirty or diverged work.
         path = Path(worktrees_root).expanduser().resolve() / task_id / "run"
-        if path.is_dir() and not path.is_symlink():
+        # New worktrees are created after their name is committed. Check the
+        # registration after observing the tree to avoid mistaking it for legacy.
+        if path.is_dir() and not path.is_symlink() and db.get_setting(conn, key) is None:
             legacy = constants.DELIVERY_BRANCH_PREFIX + task_id
             git_delivery.verify_branch_worktree({"repository": repository,
                 "worktree_path": str(path), "branch": legacy},

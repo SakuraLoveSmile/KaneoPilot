@@ -134,3 +134,35 @@ def test_upgrade_reserves_legacy_tree_then_applies_existing_adoption_gates(tmp_p
                                                  worktrees_root=root, branch=name)
     finally:
         conn.close()
+
+
+def test_reservation_reuses_name_registered_while_checking_for_legacy_tree(tmp_path, monkeypatch):
+    from kanpilot import db
+    from test_git_delivery import make_repo
+
+    repo = make_repo(tmp_path / "git")
+    root = tmp_path / "worktrees"
+    task_id = "task1234"
+    database = tmp_path / "state.db"
+    first = db.connect(database)
+    second = db.connect(database)
+    run_path = root / task_id / "run"
+    is_dir = type(run_path).is_dir
+    registered = []
+
+    def check_path_while_other_prepares(path):
+        if path == run_path and not registered:
+            name = branch_naming.reserve(second, task_id, repo, {"title": "fix: Player"})
+            registered.append(name)
+            git_delivery.prepare_branch_worktree(str(repo), task_id, base_branch="main",
+                                                 worktrees_root=root, branch=name)
+        return is_dir(path)
+
+    monkeypatch.setattr(type(run_path), "is_dir", check_path_while_other_prepares)
+    try:
+        name = branch_naming.reserve(first, task_id, repo, {"title": "docs: Renamed"}, worktrees_root=root)
+        assert registered == [name]
+        assert git(root / task_id / "run", "branch", "--show-current") == name
+    finally:
+        first.close()
+        second.close()
