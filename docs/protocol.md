@@ -2077,7 +2077,7 @@ Plus 独立补验证的规划和执行阶段均可产生普通 asktool 提问。
 
 **并发与串行**：全库统计 `leased` 的 `plan`+`review` 阶段树；达到 `worktree_concurrency_limit` 时新请求转 `worktree_pool_waiting`（保留可重试，claim 返回 `claimed:false`），不转业务失败。同一任务同一阶段的树仍被前一持有者持有时，新代次同样等待（不新建第二棵树、不报错），直到前一持有者释放或交还；`quarantined` 的树拒绝领取，需人工解除。消息与 `attention-list` 的等待项沿用既有措辞。
 
-**项目计划与工作树收尾（KP-WS03）**。统一目录中的新任务使用 `Project Worktree/<仓库名>/managed-worktrees/<task_id>/{plan,run,review}`。原已登记的任务固定在原根；显式配置的独立管理根继续生效。Plus 以阶段树为工作目录、使用任务项目名。Git 仓库保留冻结计划原文；任务分支中的文档在发布计划时写入，重新规划的已冻结工作区延至执行前写入。交付核对文档字节与登记哈希，执行产生的代码和计划走同一条 PR。
+**项目计划与工作树收尾（KP-WS03 / KP-WS04）**。统一目录中的新任务使用 `Project Worktree/<项目标识>/managed-worktrees/<task_id>/{plan,run,review}`，发布补验证使用 `Project Worktree/<项目标识>/release-verify-<task_id>-<verification_id>`。`<项目标识>` 按项目仓库 `AGENTS.md` 的 `Project-ID` 解析，未声明时对 `Personal Project` / `Fork Project` 下的仓库分别映射为 `personal-<slug>` / `fork-<slug>`，否则回退为仓库目录名。原已登记或已固化路径的任务固定在原根（包括此前按 `<仓库名>` 登记的历史任务）；显式配置的独立管理根继续生效。Plus 以阶段树为工作目录、使用任务项目名。Git 仓库保留冻结计划原文；任务分支中的文档在发布计划时写入，重新规划的已冻结工作区延至执行前写入。交付核对文档字节与登记哈希，执行产生的代码和计划走同一条 PR。
 
 新确认合并的标准任务分支登记本地收尾。引擎在维护周期内核实任务完成、关联发布门已通过且没有活动请求，再逐项核对本地 Git 登记、工作目录占用和文件。已知运行材料、构建产物及 Git 忽略的文件逐文件归档核验；遇到独有改动或身份不符时保留现场并记录原因。移除标准阶段树和已用完的发布验证树之后，仅删除与已合并提交一致的本地任务分支。远端分支由仓库维护者管理。历史任务可用 `close-merged-worktrees {task_id,expected_head_sha,confirm?}` 单项预览；确认时重读 GitHub 同仓 PR、验证合并提交包含本地来源提交，随后使用相同的归档及删除流程。
 

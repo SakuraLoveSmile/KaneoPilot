@@ -615,6 +615,25 @@ class ReleaseVerificationTest(TestCase):
         self.assertEqual(result['verification']['state'], 'verified', result)
         self.assertEqual((self.plus.created, self.plus.prompts, self.plus.approvals), (1, 1, 1))
 
+    def test_new_worktrees_resolve_project_id_and_parent_prefix(self):
+        root = self.fixture.root / 'release-worktrees'
+        personal_repo = self.fixture.root / 'Personal Project' / 'Music'
+        personal_repo.mkdir(parents=True)
+        (personal_repo / 'AGENTS.md').write_text('Project-ID: personal-music\n', encoding='utf-8')
+        fork_repo = self.fixture.root / 'Fork Project' / 'PI-Desktop'
+        fork_repo.mkdir(parents=True)
+        with patch.dict('os.environ', {'KANPILOT_RELEASE_WORKTREE_ROOT': str(root)}):
+            personal_path = verification._worktree_path(
+                self.conn,
+                {'verification_id': 'v1', 'context': {'identity': {'task_id': 't1'}, 'repository': str(personal_repo)}},
+            )
+            fork_path = verification._worktree_path(
+                self.conn,
+                {'verification_id': 'v2', 'context': {'identity': {'task_id': 't2'}, 'repository': str(fork_repo)}},
+            )
+        self.assertEqual(personal_path, root / 'personal-music' / 'release-verify-t1-v1')
+        self.assertEqual(fork_path, root / 'fork-pi-desktop' / 'release-verify-t2-v2')
+
 class SeedDependenciesTest(TestCase):
     """Offline dependency seeding must run inside every package, not its parent."""
 

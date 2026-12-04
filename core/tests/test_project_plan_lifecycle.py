@@ -158,3 +158,74 @@ def test_selected_historical_task_requires_confirmed_pr_and_exact_head(project, 
     result = call(confirm=True)
     assert len(result["paths"]) == 3 and not run.exists()
     assert call(confirm=True)["paths"] == result["paths"]
+
+
+def test_project_dir_name_uses_agents_project_id_and_parent_prefix(tmp_path):
+    personal = tmp_path / "Personal Project" / "HOI4-Launcher"
+    personal.mkdir(parents=True)
+    assert constants.project_dir_name(personal) == "personal-hoi4-launcher"
+
+    fork = tmp_path / "Fork Project" / "PI-Desktop"
+    fork.mkdir(parents=True)
+    assert constants.project_dir_name(fork) == "fork-pi-desktop"
+
+    custom = tmp_path / "Personal Project" / "CustomRepo"
+    custom.mkdir(parents=True)
+    (custom / "AGENTS.md").write_text(
+        "<!-- development-workflow:begin v1 -->\n"
+        "Project-ID: personal-custom-id\n"
+        "<!-- development-workflow:end -->\n"
+        "Prose mentioning Project-ID: ignored-outside\n",
+        encoding="utf-8",
+    )
+    assert constants.project_dir_name(custom) == "personal-custom-id"
+
+    bad_id = tmp_path / "Personal Project" / "Music"
+    bad_id.mkdir(parents=True)
+    (bad_id / "AGENTS.md").write_text("Project-ID: ../escape\n", encoding="utf-8")
+    assert constants.project_dir_name(bad_id) == "personal-music"
+
+    sym = tmp_path / "Personal Project" / "SymRepo"
+    sym.mkdir(parents=True)
+    target = tmp_path / "evil.md"
+    target.write_text("Project-ID: hijacked-id\n", encoding="utf-8")
+    (sym / "AGENTS.md").symlink_to(target)
+    assert constants.project_dir_name(sym) == "personal-symrepo"
+
+
+def test_project_root_uses_project_id_and_pins_legacy_repo_name_tasks(tmp_path, monkeypatch):
+    monkeypatch.setenv("KANPILOT_APP_SUPPORT", str(tmp_path / "support"))
+    unified = tmp_path / "Project Worktree"
+    conn = db.connect(tmp_path / "test.db")
+    try:
+        db.set_setting(conn, "worktrees_root", str(unified / "personal-kaneopilot" / "managed-worktrees"))
+        repo = tmp_path / "Personal Project" / "Music"
+        repo.mkdir(parents=True)
+        (repo / "AGENTS.md").write_text("Project-ID: personal-music\n", encoding="utf-8")
+
+        assert pool.project_root(conn, repo, "new-task") == unified / "personal-music" / "managed-worktrees"
+
+        stamp = util.now_iso()
+        legacy_root = unified / "Music" / "managed-worktrees"
+        conn.execute(
+            "INSERT INTO tasks(task_id,project_id,project_name,repository,stage,status,created_at,updated_at,extra_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("legacy-delivery", "music", "Music", str(repo), "review", "needs_user", stamp, stamp,
+             util.jdump({"delivery": {"worktree_path": str(legacy_root / "legacy-delivery" / "run")}})),
+        )
+        conn.execute(
+            "INSERT INTO tasks(task_id,project_id,project_name,repository,stage,status,created_at,updated_at,extra_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("legacy-slot", "music", "Music", str(repo), "plan", "needs_user", stamp, stamp, "{}"),
+        )
+        conn.execute(
+            "INSERT INTO worktree_slots(slot_id,task_id,stage,repo_key,path,repository,git_common_dir,worktrees_root,state,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("slot1", "legacy-slot", "plan", "k1", str(legacy_root / "legacy-slot" / "plan"),
+             str(repo), str(repo / ".git"), str(legacy_root), "free", stamp),
+        )
+        conn.commit()
+        assert pool.project_root(conn, repo, "legacy-delivery") == legacy_root
+        assert pool.project_root(conn, repo, "legacy-slot") == legacy_root
+    finally:
+        conn.close()
