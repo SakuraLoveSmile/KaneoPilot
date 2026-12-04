@@ -60,6 +60,7 @@ _REASON_TABLE = {
     "planner_output_invalid": NEEDS_PLAN_INPUT, "planner_input_invalid": NEEDS_PLAN_INPUT,
     "needs_input": NEEDS_PLAN_INPUT, "branch_exists": NEEDS_PLAN_INPUT,
     "delivery_base_unknown": NEEDS_PLAN_INPUT,
+    "plan_session_naming_mismatch": NEEDS_PLAN_INPUT,
     # verify_unconfirmed (阶梯 3): core-run verify failed / evidence missing.
     "verification_unconfirmed": VERIFY_UNCONFIRMED, "empty_diff": VERIFY_UNCONFIRMED,
     # review_changes_exhausted (3→4): same-branch fix rounds used up.

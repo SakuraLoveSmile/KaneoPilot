@@ -48,6 +48,13 @@ class TestAttentionListCommand(KanpilotTestCase):
         self.assertIsInstance(item["evidence"], list)   # structured [{kind,id,at,detail}]
         self.assertEqual(item["since"], "2026-10-10T00:00:00+00:00")
 
+    def test_workspace_name_mismatch_requests_planning_input(self):
+        tid = self._make_needs_user("taskattnworkspace01", "plan_session_naming_mismatch", stage="plan")
+        item, = self.call("attention-list", {})["items"]
+        self.assertEqual(item["task_id"], tid)
+        self.assertEqual(item["reason_code"], "needs_plan_input")
+        self.assertEqual(item["failure_code"], "plan_session_naming_mismatch")
+
     def test_orders_by_ladder_priority(self):
         hi = self._make_needs_user("taskattnhi0000000000001", "pr_closed")            # 4
         lo = self._make_needs_user("taskattnlo0000000000001", "verification_unconfirmed")  # 3

@@ -1161,6 +1161,7 @@ pi-desktop-catalog {"connection_file":"/abs/path/mcp-control.json","provider_id"
 #### T6 派发命名（仅新建的 `pi_desktop` 轮次）
 
 - **展示快照**：KaneoPilot 在现有计划哈希/任务身份复核后，把 `workspace_display_name = task.project_name`、`session_display_name = task.title` 固化到**新轮次** `spec.json`。两者是**展示快照**——旧 spec 缺字段仍按旧语义读取/续接，**不重新生成原 prompt**。
+- 规划会话显示任务所属项目和「任务标题 · 规划 · 第 N 次」，Review 会话显示任务所属项目和「任务标题 · Review」。规划时 Plus 明确回显其他工作区名，记录 `plan_session_naming_mismatch` 并归入 `needs_plan_input`，保留会话供核对。旧 Plus 缺少回显时记录为未核验。
 - **共享创建契约**：Plus 的 `pi_session_create` / Host `session.create` 增加可选 `projectName`，继续使用已有 `title`：
 
 ```json
