@@ -31,3 +31,9 @@
 - 集成流水线套件（`python3 -m pytest tests/test_auto_pipeline.py -q`）：`12 passed, 4 subtests passed`。
 - 未验证项：云端 `Packages` 完整分片与打包构建、更新安装后的真实调度任务运行。
 
+## 2026-12-04 开发版与收尾
+
+- [PR #39](https://github.com/SakuraLoveSmile/KaneoPilot/pull/39) 合入 `dev@83f9ecd`。合并后的工作树、补验证和自动流水线隔离套件在 Python 3.11 下通过 141 项测试、40 个子测试。
+- [Packages #544](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47253856241) 已发布[开发版 v0.6.2-dev.544](https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.544)。17 个作业成功，可选全文探针按条件跳过。注释标签指向合并提交。四项公开资产均已下载，GitHub digest、安装包大小与清单校验通过。
+- 只读挂载 DMG 并验证签名。随包解释器与核心在临时 SQLite 中验证了显式项目标识、Fork 目录回退、历史准备中的执行路径、新补验证路径和已登记补验证路径。已安装客户端操作与真实调度任务尚待体验。
+- 已核对远端、本地和实际目录，原 WS04 任务分支和工作树均已清理。
