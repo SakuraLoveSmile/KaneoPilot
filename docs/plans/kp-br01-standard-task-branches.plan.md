@@ -65,3 +65,9 @@
 - PR #38 已移植标准命名。若另一入口在本轮读取登记后创建标准工作树，本轮曾会按旧版 `kaneo/<task_id>` 检查它并报归属错误。
 - 发现已有目录后再读取分支登记，后续写事务仍校验已保存的仓库与任务身份。使用两条真实 SQLite 连接和临时 Git 仓库复现交错次序，两次准备得到同一已登记分支。
 - 基线 `dev@83f9ecd`，目标 `dev`。分支命名、工作区和自动接收套件 63 项测试、11 个子测试通过。
+
+## 2026-12-04 · 开发版交付
+
+- [PR #42](https://github.com/SakuraLoveSmile/KaneoPilot/pull/42) 已合入 `dev@a7ef750`。三项修复一起从 `669082b` 发布[开发版 v0.6.2-dev.551](https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.551)。
+- 合并后的 54 项本地定向测试通过。[集成构建 #550](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47262037621) 与[发布构建 #551](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47262069087) 均成功。已下载并核对全部四项资产、DMG 内 App 签名及三处随包源码。
+- 状态：待体验。此次核验覆盖安装包，开发版更新后的真实任务操作仍待体验。

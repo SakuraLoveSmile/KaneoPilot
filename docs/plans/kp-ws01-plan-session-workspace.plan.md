@@ -54,3 +54,9 @@
 
 - 基线 `dev@83f9ecd`，目标 `dev`。原分支的规划与 Review 会话命名已随项目工作区改动进入开发线。此次恢复规划工作区名不匹配时的关注项分类，并补齐协议及任务记录。
 - 通过 `attention-list` 回归验证原因归入 `needs_plan_input`，同时保留原始失败码。规划和评审命名使用隔离的模拟 Plus 服务核验。
+
+## 2026-12-04 · 开发版交付
+
+- [PR #43](https://github.com/SakuraLoveSmile/KaneoPilot/pull/43) 已合入 `dev@68363fb`。三项修复一起从 `669082b` 发布[开发版 v0.6.2-dev.551](https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.551)。
+- 合并后的 54 项本地定向测试通过。[集成构建 #550](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47262037621) 与[发布构建 #551](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47262069087) 均成功。已下载并核对全部四项资产、DMG 内 App 签名及三处随包源码。
+- 状态：待体验。此次核验覆盖安装包，开发版更新后的真实任务操作仍待体验。
