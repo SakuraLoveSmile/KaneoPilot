@@ -59,3 +59,9 @@
 - [功能 PR #38](https://github.com/SakuraLoveSmile/KaneoPilot/pull/38) 从 `56b72e1` 合入 `dev@93afddc`。推送检查的 Android 作业首次下载 Maven 依赖遇到 HTTP 429，重跑后通过。PR 与推送检查均通过。[项目约定 PR #37](https://github.com/SakuraLoveSmile/KaneoPilot/pull/37) 合入 `main@0393fd8`，本地主仓库已同步，两条分支的 AGENTS.md 内容相同。
 - [Packages #533](https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/46825237005) 使用合并提交发布了[开发版 v0.6.2-dev.533](https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.533)。17 个作业成功，包括 Python 3.11/3.13 十个分片、桌面夹具、两端打包、原生平台和发布。可选会话探针按条件跳过。注释标签指向 `93afddc0ade589cffa61f7bfbd70eee9bd3ff2e4`，四项资产均已下载并与 GitHub digest 核对，两端包另与 manifest 和 SHA256SUMS 核对。
 - 本机只读挂载发布 DMG，通过应用签名校验。使用**包内 Python 和调度核心**、临时 SQLite/仓库和模拟 Kaneo，从 `prepare-plan-input` 到 `start-plans`，标题 `fix: Login Timeout` 实际创建了 `fix/20261202-namingsmoke0001-login-timeout`，Git 检出名与 SQLite 登记一致，主检出仍为 `main`。本次未覆盖已安装客户端的界面操作、真实业务任务或 Android 真机；等待用户体验。
+
+## 2026-12-04 · 并发准备分支
+
+- PR #38 已移植标准命名。若另一入口在本轮读取登记后创建标准工作树，本轮曾会按旧版 `kaneo/<task_id>` 检查它并报归属错误。
+- 发现已有目录后再读取分支登记，后续写事务仍校验已保存的仓库与任务身份。使用两条真实 SQLite 连接和临时 Git 仓库复现交错次序，两次准备得到同一已登记分支。
+- 基线 `dev@83f9ecd`，目标 `dev`。分支命名、工作区和自动接收套件 63 项测试、11 个子测试通过。
