@@ -71,6 +71,21 @@ def test_intake_sorted_max_three_and_atomic_adoption(intake):
     assert core.delivery_of(row)['mode'] == 'pr'
 
 
+def test_intake_keeps_project_title_after_mapping_is_removed(intake):
+    result = auto_intake.run_once(intake.path, now=NOW)
+    assert result['errors'] == []
+    assert result['projects'][0]['project_name'] == 'Test'
+    saved = db.get_setting(intake.conn, 'automation_last_intake')
+    assert saved['projects'][0]['project_name'] == 'Test'
+
+    mappings = db.get_setting(intake.conn, 'project_mappings')
+    mappings['items'].pop('project1')
+    db.set_setting(intake.conn, 'project_mappings', mappings)
+    status = cli.run('executor-status', {}, intake.path)
+    assert status['automation']['last_intake']['projects'][0]['project_name'] == 'Test'
+    assert db.get_setting(intake.conn, 'automation_last_intake') == saved
+
+
 def test_status_resolves_project_names_without_tasks_or_rewriting_history(intake, monkeypatch):
     monkeypatch.setattr('kanpilot.remote.get_client',
                         lambda: pytest.fail('intake status must not fetch remote projects'))

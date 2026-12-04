@@ -342,7 +342,8 @@ def run_once(db_path, *, dry_run=False, now=None, project_ids=None):
             issues = automation_policy.automation_preflight(conn, project_id)
             if not mapping.get("enabled", True):
                 issues.append({"code": "repository_missing", "message": "项目已停用新规划"})
-            project = {"project_id": project_id, "ready": not issues, "preflight": issues, "adopted": [], "skipped": []}
+            project = {"project_id": project_id, "project_name": mapping.get("project_name"),
+                       "ready": not issues, "preflight": issues, "adopted": [], "skipped": []}
             if dry_run:
                 project["candidates"] = []
             summary["projects"].append(project)
