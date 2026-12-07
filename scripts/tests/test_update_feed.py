@@ -75,6 +75,7 @@ class FakeAPI:
         self.page_failure = None
         self.tamper_next_blob = False
         self.tamper_blobs = set()
+        self.tree_truncated = False
         self._next = 100
 
     def next_sha(self, prefix):
@@ -180,7 +181,12 @@ class FakeAPI:
             return self.commits.get(path.rsplit("/", 1)[1])
         if method == "GET" and "/git/trees/" in path:
             sha = path.rsplit("/", 1)[1]
-            return {"sha": sha, "tree": self.trees[sha]} if sha in self.trees else None
+            if sha not in self.trees:
+                return None
+            listing = {"sha": sha, "tree": self.trees[sha]}
+            if self.tree_truncated:
+                listing["truncated"] = True
+            return listing
         if method == "GET" and "/git/blobs/" in path:
             sha = path.rsplit("/", 1)[1]
             content = self.blobs.get(sha)
@@ -477,7 +483,7 @@ class FailureTests(FeedCase):
     def test_a_moved_tag_stops_before_the_ref_write(self):
         annotation = self.api.annotations[self.api.tags["v0.6.0"]["object"]["sha"]]
         annotation["object"]["sha"] = "9" * 40
-        with self.assertRaisesRegex(ValueError, "tag no longer"):
+        with self.assertRaisesRegex(update_feed.FeedError, "tag no longer"):
             self.reconcile()
         self.assert_no_writes()
 
@@ -485,7 +491,7 @@ class FailureTests(FeedCase):
         for patch in range(1, 100):
             self.api.add_release("v0.5.%d-dev.7" % patch, "d" * 40, 7, "dev")
         self.api.page_failure = 2
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(update_feed.FeedError, "GitHub GET failed"):
             self.reconcile()
         self.assert_no_writes()
 
@@ -510,6 +516,61 @@ class FailureTests(FeedCase):
         self.api.latest_tag = None
         with self.assertRaisesRegex(update_feed.FeedError, "不得静默消失"):
             update_feed.reconcile(self.api, log=lambda message: None)
+        self.assert_no_writes()
+
+    def test_a_truncated_tree_stops_before_the_ref_write(self):
+        self.reconcile()
+        self.api.writes.clear()
+        self.api.tree_truncated = True
+        with self.assertRaisesRegex(update_feed.FeedError, "截断"):
+            self.reconcile()
+        self.assert_no_writes()
+
+    def test_a_same_length_tampered_stream_fails_the_hash(self):
+        apk = self.api.releases["v0.6.0"]["assets"][0]
+        apk.pop("digest", None)
+        content = self.api.asset_content[apk["id"]]
+        self.api.asset_content[apk["id"]] = b"X" * len(content)
+        with self.assertRaisesRegex(update_feed.FeedError, "流式 SHA256 与清单不一致"):
+            self.reconcile()
+        self.assert_no_writes()
+
+    def test_schema_version_must_be_a_real_integer(self):
+        for value in (1.0, 1.5, True):
+            with self.subTest(value=value):
+                self.api.commit_blob(manifest_bytes({"schema_version": value}))
+                with self.assertRaisesRegex(update_feed.FeedError, "不支持的更新索引格式"):
+                    self.reconcile()
+                self.assert_no_writes()
+                self.api.refs.clear()
+
+    def test_other_numeric_fields_reject_floats_and_booleans(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        for value in (1.0, True):
+            for field in ("build_number",):
+                with self.subTest(value=value, field=field):
+                    document = json.loads(json.dumps(fixture))
+                    document["channels"]["stable"][field] = value
+                    with self.assertRaisesRegex(update_feed.FeedError, "必须是整数"):
+                        update_feed.validate_feed(document)
+            with self.subTest(value=value, field="size"):
+                document = json.loads(json.dumps(fixture))
+                document["channels"]["stable"]["release"]["assets"][0]["size"] = value
+                with self.assertRaisesRegex(update_feed.FeedError, "必须是整数"):
+                    update_feed.validate_feed(document)
+
+    def test_generated_at_must_be_a_real_calendar_time(self):
+        self.api.commit_blob(manifest_bytes({
+            "schema_version": 1, "repository": "SakuraLoveSmile/KaneoPilot",
+            "generated_at": "2026-99-99T99:99:99Z", "channels": {"stable": None, "dev": None}}))
+        with self.assertRaisesRegex(update_feed.FeedError, "有效的 UTC RFC3339"):
+            self.reconcile()
+        self.assert_no_writes()
+
+    def test_a_non_string_body_is_a_feed_error(self):
+        self.api.releases["v0.6.0"]["body"] = 123
+        with self.assertRaisesRegex(update_feed.FeedError, "release.body 必须是字符串"):
+            self.reconcile()
         self.assert_no_writes()
 
     def test_dry_run_never_writes(self):

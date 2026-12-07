@@ -127,12 +127,17 @@ def validate_feed(document):
     """The v1 index contract. Unknown fields are ignored; an unknown schema is not."""
     _require(isinstance(document, dict), "更新索引必须是 JSON 对象")
     version = document.get("schema_version")
-    if isinstance(version, bool) or version != SCHEMA_VERSION:
+    # A JSON 1.0 parses as float; == 1 would accept it. Require a real non-bool integer.
+    if not isinstance(version, int) or isinstance(version, bool) or version != SCHEMA_VERSION:
         raise FeedError("不支持的更新索引格式: schema_version=%r" % (version,))
     _require(document.get("repository") == REPOSITORY, "更新索引的 repository 必须是 " + REPOSITORY)
     generated = document.get("generated_at")
     _require(isinstance(generated, str) and GENERATED_AT.fullmatch(generated),
              "generated_at 必须是 UTC RFC3339 时间")
+    try:
+        datetime.datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise FeedError("generated_at 必须是有效的 UTC RFC3339 时间") from None
     channels = document.get("channels")
     _require(isinstance(channels, dict) and set(channels) == {"stable", "dev"},
              "channels 必须恰含 stable 与 dev")
@@ -147,6 +152,7 @@ def validate_feed(document):
 
 
 def _clip_body(text):
+    _require(isinstance(text, str), "release.body 必须是字符串")
     encoded = text.encode("utf-8")
     if len(encoded) <= MAX_BODY:
         return text
@@ -341,7 +347,7 @@ def inspect_release(api, release, tag, channel):
             "html_url": page_url(tag),
             "draft": False,
             "prerelease": channel == "dev",
-            "body": _clip_body(release.get("body") or ""),
+            "body": _clip_body(release.get("body") if release.get("body") is not None else ""),
             "assets": [{"name": name,
                         "browser_download_url": asset_url(tag, name),
                         "size": assets[name]["size"]} for name in sorted(expected)],
@@ -461,6 +467,7 @@ def read_branch(api):
     tree_sha = commit["tree"]["sha"]
     listing = api.request("GET", PREFIX + "/git/trees/" + tree_sha)
     _require(isinstance(listing, dict) and isinstance(listing.get("tree"), list), "updates tree 无效")
+    _require(listing.get("truncated") is not True, "updates tree 列表被截断，停止刷新")
     state.update(head=head, tree=tree_sha)
     entry = next((item for item in listing["tree"] if item.get("path") == FILE_PATH), None)
     if entry is None:
@@ -556,7 +563,13 @@ def reconcile(api, dry_run=False, moment=None, log=print):
     """Generate, compare and (unless dry_run) atomically publish the v1 index."""
     attempts = 0
     while True:
-        sources = read_sources(api)
+        try:
+            sources = read_sources(api)
+        except FeedError:
+            raise
+        except (ValueError, RuntimeError) as error:
+            # Keep the CLI message readable instead of a traceback; the original text is preserved.
+            raise FeedError("生成更新索引失败: %s" % error) from None
         fresh = compose(sources, moment)
         validate_feed(fresh)
         state = read_branch(api)
@@ -579,6 +592,10 @@ def reconcile(api, dry_run=False, moment=None, log=print):
             attempts += 1
             log("updates 分支并发冲突；重读来源与分支后重试一次")
             continue
+        except FeedError:
+            raise
+        except (ValueError, RuntimeError) as error:
+            raise FeedError("写入更新索引失败: %s" % error) from None
         verify_written(api, commit_sha, payload)
         log("已更新索引: ref=refs/heads/%s commit=%s；%s" % (BRANCH, commit_sha, summary))
         log("索引 ref 已更新；Raw/CDN 公开入口的可见性需另行核验，本次未确认")
@@ -612,7 +629,7 @@ def main(argv=None):
     api = release_bundle.GitHub(repository, token)
     try:
         reconcile(api, dry_run=args.dry_run)
-    except FeedError as error:
+    except (ValueError, RuntimeError) as error:
         raise SystemExit("更新索引失败: " + str(error)) from None
     return 0
 

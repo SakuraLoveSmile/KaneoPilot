@@ -264,11 +264,12 @@ private final class UpdateUIController: ObservableObject {
                                                 : SoftwareUpdateChannel.stable.rawValue,
                      forKey: "softwareUpdate.channel")
         let installedTest = scenario == .installedTest
-        let steady = scenario == .checkStaleResult || scenario == .checkRecovery
+        // check-stale-result / check-recovery use the ordinary 0.1.0 installed build so the 0.2.0
+        // fixture candidate and its verified package are retained across the failure.
         updater = SoftwareUpdateManager(service: UpdateUIService(scenario: scenario, log: log, clock: clock),
             installer: installer, defaults: defaults,
-            currentVersion: installedTest ? "0.2.1-dev.70" : (steady ? "0.2.0" : "0.1.0"),
-            currentBuild: installedTest ? "70" : (steady ? "10" : "1"),
+            currentVersion: installedTest ? "0.2.1-dev.70" : "0.1.0",
+            currentBuild: installedTest ? "70" : "1",
             targetURL: fixtureRoot.appendingPathComponent("uninstalled/KaneoPilot.app"),
             cacheURL: fixtureRoot.appendingPathComponent("cache"), allowsNetwork: true,
             now: { clock.now }, requestTermination: { termination.intercept() })

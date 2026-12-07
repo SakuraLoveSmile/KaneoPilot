@@ -100,6 +100,19 @@ private final class LiveDownloadProgress: @unchecked Sendable {
     }
 }
 
+/// Collected request observations for --live-check; locked because the transport reports from its tasks.
+private final class LiveCheckObservations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [SoftwareUpdateRequestObservation] = []
+    func append(_ observation: SoftwareUpdateRequestObservation) {
+        lock.lock(); items.append(observation); lock.unlock()
+    }
+    var values: [SoftwareUpdateRequestObservation] {
+        lock.lock(); defer { lock.unlock() }
+        return items
+    }
+}
+
 private final class FixtureTransport: SoftwareUpdateTransport, @unchecked Sendable {
     let release: SoftwareRelease
     var bytes: Data
@@ -1621,6 +1634,171 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         }
     }
 
+    /// Test-only URLProtocol responses for the real transport: statuses, headers, body bounds and redirects.
+    private final class StubURLProtocolState: @unchecked Sendable {
+        static let shared = StubURLProtocolState()
+        private let lock = NSLock()
+        private var responses: [String: (Int, [String: String], Data)] = [:]
+        private var redirects: [String: URL] = [:]
+
+        func reset() {
+            lock.lock(); responses = [:]; redirects = [:]; lock.unlock()
+        }
+        func respond(_ url: URL, status: Int, headers: [String: String] = [:], body: Data) {
+            lock.lock(); responses[url.absoluteString] = (status, headers, body); lock.unlock()
+        }
+        func redirect(_ url: URL, to target: URL) {
+            lock.lock(); redirects[url.absoluteString] = target; lock.unlock()
+        }
+        func response(for url: URL) -> (Int, [String: String], Data)? {
+            lock.lock(); defer { lock.unlock() }
+            return responses[url.absoluteString]
+        }
+        func redirectTarget(for url: URL) -> URL? {
+            lock.lock(); defer { lock.unlock() }
+            return redirects[url.absoluteString]
+        }
+    }
+
+    private final class StubURLProtocol: URLProtocol {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            let state = StubURLProtocolState.shared
+            if let target = state.redirectTarget(for: url) {
+                let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                               headerFields: ["Location": target.absoluteString])!
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+                return
+            }
+            guard let (status, headers, body) = state.response(for: url) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
+            }
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                           headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    private static func stubConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 10
+        configuration.httpShouldSetCookies = false
+        return configuration
+    }
+
+    private static func invalidMessage(_ error: Error) -> String? {
+        guard let updateError = error as? SoftwareUpdateError,
+              case .invalid(let message) = updateError else { return nil }
+        return message
+    }
+
+    /// A8: the production transport's explicit URLError mapping, redirect rule and bounded error body.
+    static func transportChecks() async throws {
+        let state = StubURLProtocolState.shared
+        state.reset()
+        defer { state.reset() }
+
+        check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.serverCertificateUntrusted), redirectRejected: false))?.contains("证书") == true,
+            "a certificate failure maps to an invalid source error")
+        check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.timedOut), redirectRejected: true))?.contains("重定向") == true,
+            "a rejected redirect wins over a URLError")
+        if case .network(let code)? = GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.timedOut), redirectRejected: false) as? SoftwareUpdateError {
+            check(code == .timedOut, "a connectivity failure maps to network")
+        } else {
+            check(false, "a connectivity failure maps to network")
+        }
+        check((GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.cancelled), redirectRejected: false) as? CancellationError) != nil,
+            "cancellation stays cancellation")
+
+        let redirectError = GitHubSoftwareUpdateTransport.responseError(
+            status: 302, headers: [:], body: "", redirectRejected: true)!
+        check(Self.invalidMessage(redirectError)?.contains("重定向") == true,
+              "a rejected 302 is named as a redirect source error, not HTTP 302")
+        if case .http(let status, _, _)? = GitHubSoftwareUpdateTransport.responseError(
+            status: 302, headers: [:], body: "", redirectRejected: false) as? SoftwareUpdateError {
+            check(status == 302, "a non-rejected 302 keeps its HTTP form")
+        } else {
+            check(false, "a non-rejected 302 keeps its HTTP form")
+        }
+
+        // The redirect delegate itself: foreign targets are refused, allowed ones lose credentials.
+        let delegate = SoftwareUpdateRedirectDelegate()
+        let session = URLSession(configuration: .ephemeral)
+        let task = URLSession.shared.dataTask(with: SoftwareUpdateSource.latestURL)
+        let redirectResponse = HTTPURLResponse(url: SoftwareUpdateSource.latestURL, statusCode: 302,
+                                               httpVersion: "HTTP/1.1", headerFields: [:])!
+        var forwarded: URLRequest?
+        delegate.urlSession(session, task: task, willPerformHTTPRedirection: redirectResponse,
+                            newRequest: URLRequest(url: URL(string: "https://example.com/steal")!)) {
+            forwarded = $0
+        }
+        check(forwarded == nil && delegate.wasRejected, "a foreign redirect hop is rejected")
+        let allowedDelegate = SoftwareUpdateRedirectDelegate()
+        var allowedRequest = URLRequest(url: SoftwareUpdateSource.assetURL(tag: "v0.6.0", name: "manifest.json"))
+        allowedRequest.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+        var forwardedAllowed: URLRequest?
+        allowedDelegate.urlSession(session, task: task, willPerformHTTPRedirection: redirectResponse,
+                                   newRequest: allowedRequest) { forwardedAllowed = $0 }
+        check(forwardedAllowed != nil && forwardedAllowed?.value(forHTTPHeaderField: "Authorization") == nil,
+              "an allowed redirect drops credentials")
+
+        // A real transport with injected URLProtocol: 4 KiB error body and only the allowed limit headers.
+        state.respond(SoftwareUpdateSource.latestURL, status: 403,
+                      headers: ["Retry-After": "30", "X-RateLimit-Remaining": "0",
+                                "X-RateLimit-Reset": "1800000120", "Date": "Fri, 15 Jan 2027 08:00:00 GMT",
+                                "X-Secret": "leak"],
+                      body: Data(repeating: UInt8(ascii: "x"), count: 5000))
+        let transport = GitHubSoftwareUpdateTransport(sessionConfiguration: { Self.stubConfiguration() })
+        do {
+            _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
+            check(false, "a 403 response must throw")
+        } catch {
+            guard let updateError = error as? SoftwareUpdateError,
+                  case .http(let status, let headers, let body) = updateError else {
+                check(false, "a 403 response is a structured HTTP error"); return
+            }
+            check(status == 403 && body.utf8.count == 4096, "the 403 body is bounded to 4 KiB")
+            check(Set(headers.keys) == Set(["retry-after", "x-ratelimit-remaining", "x-ratelimit-reset", "date"]),
+                  "only the allowed rate-limit headers survive filtering")
+        }
+
+        state.reset()
+        state.respond(SoftwareUpdateSource.latestURL, status: 200,
+                      body: Data(repeating: UInt8(ascii: "y"), count: 100))
+        do {
+            _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 32)
+            check(false, "an oversize metadata body must throw")
+        } catch {
+            check(Self.invalidMessage(error)?.contains("大小限制") == true,
+                  "an oversize metadata body is an invalid error")
+        }
+
+        state.reset()
+        state.redirect(SoftwareUpdateSource.latestURL, to: URL(string: "https://example.com/steal")!)
+        do {
+            _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
+            check(false, "a rejected redirect must throw")
+        } catch {
+            check(Self.invalidMessage(error)?.contains("重定向") == true,
+                  "a rejected redirect from the session is a redirect source error")
+        }
+    }
+
     /// A6: the shared v1 fixture drives both channels, drafts/test tags are rejected, and an index
     /// success never touches the anonymous API.
     static func staticIndexServiceChecks() async throws {
@@ -1656,6 +1834,13 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.5.0")))
         check(dev.source == .index && dev.candidate?.tag == "v0.6.2-dev.551", "dev channel picks the higher entry")
         check(devFeed.apiRequests == 0, "dev index success uses no anonymous API")
+
+        let cooledFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let cooled = try await service(cooledFeed).check(SoftwareUpdateCheckRequest(
+            channel: .stable, installed: try SoftwareVersion("0.5.0"),
+            apiNotBefore: clock.now.addingTimeInterval(600)))
+        check(cooled.source == .index && cooled.candidate?.tag == "v0.6.0" && cooledFeed.apiRequests == 0,
+              "a valid index answers during an API cooldown without probing the API")
 
         let currentFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
         let current = try await service(currentFeed).check(
@@ -1736,6 +1921,8 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             ("timeout", SoftwareUpdateError.network(.timedOut)),
             ("404", SoftwareUpdateError.http(status: 404, headers: [:], body: "")),
             ("403", SoftwareUpdateError.http(status: 403, headers: [:], body: "")),
+            ("408", SoftwareUpdateError.http(status: 408, headers: [:], body: "")),
+            ("410", SoftwareUpdateError.http(status: 410, headers: [:], body: "")),
             ("429", SoftwareUpdateError.http(status: 429, headers: [:], body: "")),
             ("500", SoftwareUpdateError.http(status: 500, headers: [:], body: ""))]
         for (label, failure) in failures {
@@ -1815,9 +2002,11 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             ("bad json", Data("{".utf8)),
             ("schema bool", try feedVariant(fixture) { $0["schema_version"] = true }),
             ("schema float", try feedVariant(fixture) { $0["schema_version"] = 1.5 }),
+            ("schema float one", try feedVariant(fixture) { $0["schema_version"] = 1.0 }),
             ("schema 2", try feedVariant(fixture) { $0["schema_version"] = 2 }),
             ("repository", try feedVariant(fixture) { $0["repository"] = "Other/Repo" }),
             ("generated_at", try feedVariant(fixture) { $0["generated_at"] = "2026-12-07 02:30:00" }),
+            ("generated_at calendar", try feedVariant(fixture) { $0["generated_at"] = "2026-99-99T99:99:99Z" }),
             ("channels missing", try feedVariant(fixture) { root in
                 var channels = root["channels"] as! [String: Any]
                 channels.removeValue(forKey: "dev")
@@ -2054,6 +2243,10 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         let secondaryBody = try await failure(.http(status: 403, headers: [:],
                                                     body: #"{"message":"You have exceeded a secondary rate limit"}"#))
         check(secondaryBody.fallback?.kind == .secondaryRateLimit, "explicit secondary-limit JSON is recognised")
+        let bodyOnly = try await failure(.http(status: 403, headers: [:],
+                                               body: #"{"message":"API rate limit exceeded"}"#))
+        check(bodyOnly.fallback?.kind == .rateLimited && bodyOnly.apiNotBefore == moment.addingTimeInterval(900),
+              "the explicit rate-limit body alone is a primary limit with the fifteen-minute pause")
         let limited = try await failure(.http(status: 429, headers: [:], body: ""))
         check(limited.fallback?.kind == .secondaryRateLimit && limited.fallback?.notBefore == nil
               && limited.apiNotBefore == moment.addingTimeInterval(900),
@@ -2170,6 +2363,80 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         check(clearManager.apiNotBefore == nil && clearService.requests.first?.apiNotBefore != nil,
               "an API success clears the cooldown it was given")
         clearManager.stop()
+
+        func rateLimit(at date: Date) -> SoftwareUpdateCheckFailure {
+            SoftwareUpdateCheckFailure(
+                primary: .init(source: .index, kind: .unavailable, status: nil, notBefore: nil,
+                               detail: "更新来源暂时无法连接", allowsFallback: true),
+                fallback: .init(source: .api, kind: .rateLimited, status: 403, notBefore: date,
+                                detail: "GitHub API 请求额度已用完", allowsFallback: true),
+                apiNotBefore: date, skippedFallback: false)
+        }
+        let nearNow = clock.now
+        let nearManager = makeManager("clamp-min", ScriptedService([.failure(rateLimit(at: nearNow.addingTimeInterval(1)))]))
+        await nearManager.check()
+        check(nearManager.apiNotBefore == nearNow.addingTimeInterval(SoftwareUpdateManager.minimumWait),
+              "a too-short API pause is extended to the 60-second minimum")
+        nearManager.stop()
+        let farNow = clock.now
+        let farManager = makeManager("clamp-max",
+                                     ScriptedService([.failure(rateLimit(at: farNow.addingTimeInterval(100_000)))]))
+        await farManager.check()
+        check(farManager.apiNotBefore == farNow.addingTimeInterval(SoftwareUpdateManager.maximumWait),
+              "an excessive API pause is capped at 24 hours")
+        farManager.stop()
+
+        // Persisted waits are re-clamped on start: expired values clear, future values are bounded.
+        let staleSuite = "local.kaneopilot.update-schedule-stale.\(UUID().uuidString)"
+        let staleDefaults = UserDefaults(suiteName: staleSuite)!
+        defer { staleDefaults.removePersistentDomain(forName: staleSuite) }
+        staleDefaults.set(clock.now.addingTimeInterval(-10), forKey: "softwareUpdate.nextManualCheckAt")
+        staleDefaults.set(clock.now.addingTimeInterval(-10), forKey: "softwareUpdate.apiNotBefore")
+        let staleManager = makeManager("init-stale", ScriptedService([.result(success)]), defaults: staleDefaults)
+        check(staleManager.nextManualCheckAt == nil && staleManager.apiNotBefore == nil,
+              "expired persisted waits are cleared on start")
+        check(staleDefaults.object(forKey: "softwareUpdate.nextManualCheckAt") == nil
+              && staleDefaults.object(forKey: "softwareUpdate.apiNotBefore") == nil,
+              "cleared waits are removed from the defaults")
+        staleManager.stop()
+
+        let boundedSuite = "local.kaneopilot.update-schedule-bounded.\(UUID().uuidString)"
+        let boundedDefaults = UserDefaults(suiteName: boundedSuite)!
+        defer { boundedDefaults.removePersistentDomain(forName: boundedSuite) }
+        let boundedStart = clock.now
+        boundedDefaults.set(boundedStart.addingTimeInterval(100_000), forKey: "softwareUpdate.nextManualCheckAt")
+        boundedDefaults.set(boundedStart.addingTimeInterval(100_000), forKey: "softwareUpdate.apiNotBefore")
+        let boundedManager = makeManager("init-bounded", ScriptedService([.result(success)]), defaults: boundedDefaults)
+        check(boundedManager.nextManualCheckAt == boundedStart.addingTimeInterval(SoftwareUpdateManager.maximumWait)
+              && boundedManager.apiNotBefore == boundedStart.addingTimeInterval(SoftwareUpdateManager.maximumWait),
+              "future persisted waits are capped at 24 hours on start")
+        boundedManager.stop()
+
+        // Old installs have neither next* key: the first due time derives from the last success/attempt.
+        let successOnlySuite = "local.kaneopilot.update-schedule-migrate-ok.\(UUID().uuidString)"
+        let successOnlyDefaults = UserDefaults(suiteName: successOnlySuite)!
+        defer { successOnlyDefaults.removePersistentDomain(forName: successOnlySuite) }
+        let successOnlyAt = clock.now.addingTimeInterval(-3600)
+        successOnlyDefaults.set(successOnlyAt, forKey: "softwareUpdate.lastCheckedAt")
+        let successOnlyService = ScriptedService([.result(success)])
+        let successOnly = makeManager("migrate-ok", successOnlyService, defaults: successOnlyDefaults)
+        check(successOnly.nextAutomaticCheckAt == successOnlyAt.addingTimeInterval(SoftwareUpdateManager.checkInterval)
+              && successOnly.nextManualCheckAt == nil,
+              "a recent old success stays on the six-hour cadence")
+        await successOnly.checkIfDue()
+        check(successOnlyService.requests.isEmpty, "the migrated success is not due yet")
+        successOnly.stop()
+
+        let attemptOnlySuite = "local.kaneopilot.update-schedule-migrate-due.\(UUID().uuidString)"
+        let attemptOnlyDefaults = UserDefaults(suiteName: attemptOnlySuite)!
+        defer { attemptOnlyDefaults.removePersistentDomain(forName: attemptOnlySuite) }
+        attemptOnlyDefaults.set(clock.now.addingTimeInterval(-7 * 3600), forKey: "softwareUpdate.lastAttemptAt")
+        let attemptOnlyService = ScriptedService([.result(success)])
+        let attemptOnly = makeManager("migrate-due", attemptOnlyService, defaults: attemptOnlyDefaults)
+        await attemptOnly.checkIfDue()
+        check(attemptOnlyService.requests.count == 1,
+              "an old attempt without the new keys is due and runs once")
+        attemptOnly.stop()
     }
 
     /// A10: failures never overwrite the last success, keep the candidate/package, and cancellation or
@@ -2238,6 +2505,57 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
               && FileManager.default.fileExists(atPath: package.path) && packageExists,
               "a failure after ready keeps the verified package installable")
         ready.stop()
+
+        // A first failure with no previous success must not read as "尚未检查更新".
+        let firstFailureService = ScriptedService([.failure(failure)])
+        let firstFailure = makeManager("first-failure", firstFailureService)
+        await firstFailure.check()
+        check(firstFailure.phase == .idle && firstFailure.checkFailed && firstFailure.lastCheckedAt == nil
+              && firstFailure.statusText == "本次检查失败，尚未成功检查过"
+              && firstFailure.automaticRetryAt != nil,
+              "a first check failure names itself instead of saying it never checked")
+        firstFailure.stop()
+
+        // The same identity with changed notes keeps the downloaded, verified package.
+        func withNotes(_ release: SoftwareRelease, _ notes: String) -> SoftwareRelease {
+            SoftwareRelease(version: release.version, tag: release.tag, sourceSHA: release.sourceSHA,
+                            buildNumber: release.buildNumber, name: release.name, size: release.size,
+                            sha256: release.sha256, signatureSHA256: release.signatureSHA256,
+                            downloadURL: release.downloadURL, pageURL: release.pageURL, notes: notes,
+                            channel: release.channel, branch: release.branch)
+        }
+        let notesService = ScriptedService([
+            .result(SoftwareUpdateCheckResult(candidate: newer, source: .index)),
+            .result(SoftwareUpdateCheckResult(candidate: withNotes(newer, "新的公开说明，仅正文变化"), source: .index))])
+        let notesManager = makeManager("notes", notesService)
+        await notesManager.check()
+        let verifiedPackage = notesManager.downloadedPackage
+        check(notesManager.phase == .ready && verifiedPackage != nil && notesService.downloads == 1,
+              "the notes fixture reaches a verified package")
+        clock.advance(61)
+        await notesManager.check()
+        check(notesManager.phase == .ready && notesManager.downloadedPackage == verifiedPackage
+              && notesManager.release?.notes == "新的公开说明，仅正文变化" && notesService.downloads == 1,
+              "an identity-equal candidate with new notes stays ready and does not download again")
+        notesManager.stop()
+
+        // Narrowing the channel clears a failure that belonged to the withdrawn candidate.
+        let discardCandidate = fixtureRelease(version: "0.6.0-dev.60", build: 60, branch: "dev")
+        let discardService = ScriptedService([
+            .result(SoftwareUpdateCheckResult(candidate: discardCandidate, source: .index)),
+            .failure(failure)])
+        let discardManager = makeManager("discard", discardService)
+        await discardManager.check()
+        check(discardManager.phase == .ready, "the discard fixture reaches a ready dev candidate")
+        clock.advance(61)
+        await discardManager.check()
+        check(discardManager.checkFailed && !discardManager.checkDiagnostics.isEmpty,
+              "the discard fixture records a failed refresh")
+        discardManager.channel = .stable
+        check(!discardManager.checkFailed && discardManager.checkDiagnostics.isEmpty
+              && discardManager.errorMessage == nil && discardManager.release == nil,
+              "narrowing the channel clears the failure tied to the withdrawn candidate")
+        discardManager.stop()
 
         // Cancellation: no error, no phase change, no schedule rewrite.
         let cancellingService = CancellingService()
@@ -2435,10 +2753,9 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
 
     /// A read-only probe of the production fixed sources. It never starts the manager, a download or an install.
     static func runLiveCheck(channel: SoftwareUpdateChannel, evidenceDirectory: URL) async throws {
-        let lock = NSLock()
-        var observations: [SoftwareUpdateRequestObservation] = []
+        let observations = LiveCheckObservations()
         let transport = GitHubSoftwareUpdateTransport(observer: { observation in
-            lock.lock(); observations.append(observation); lock.unlock()
+            observations.append(observation)
         })
         let service = GitHubSoftwareUpdateService(transport: transport)
         var evidence: [String: Any] = ["channel": channel.rawValue,
@@ -2461,9 +2778,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             evidence["failure"] = error.localizedDescription
             evidence["failed"] = true
         }
-        lock.lock()
-        let collected = observations
-        lock.unlock()
+        let collected = observations.values
         evidence["requests"] = collected.map { observation -> [String: Any] in
             var item: [String: Any] = ["host": observation.url.host ?? "", "path": observation.url.path,
                                        "anonymous": true]
@@ -2519,6 +2834,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try parserChecks()
+        try await transportChecks()
         try versionVectorChecks(loadVersionVectors())
         try testReleaseParserChecks()
         try await serviceChecks(root: root)

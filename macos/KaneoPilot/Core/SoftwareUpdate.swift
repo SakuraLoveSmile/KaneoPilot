@@ -266,6 +266,16 @@ struct SoftwareRelease: Codable, Equatable, Sendable {
         }
     }
 
+    /// Everything except the display-only notes. A publisher may change only the body of a tag (A2),
+    /// and such a refresh must not throw away an already verified package.
+    func hasSameIdentity(as other: SoftwareRelease) -> Bool {
+        version == other.version && tag == other.tag && sourceSHA == other.sourceSHA
+            && buildNumber == other.buildNumber && name == other.name && size == other.size
+            && sha256 == other.sha256 && signatureSHA256 == other.signatureSHA256
+            && downloadURL == other.downloadURL && pageURL == other.pageURL
+            && channel == other.channel && branch == other.branch
+    }
+
     /// A test build is marked as such, its build number is its B, and it names a display branch;
     /// a stable release carries neither field.
     private func hasConsistentChannel(_ parsed: SoftwareVersion) -> Bool {
@@ -484,6 +494,14 @@ struct SoftwareUpdateIndex: Sendable, Equatable {
                               options: .regularExpression) != nil else {
             throw SoftwareUpdateError.invalid("generated_at 必须是 UTC RFC3339 时间")
         }
+        // The exact shape is not enough: 2026-99-99T99:99:99Z must not pass. Round-trip the parse so
+        // an invalid calendar date cannot be normalized into a different string and slip through.
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = TimeZone(secondsFromGMT: 0)
+        guard let moment = iso.date(from: generated), iso.string(from: moment) == generated else {
+            throw SoftwareUpdateError.invalid("generated_at 必须是有效的 UTC RFC3339 时间")
+        }
         let channels = try IndexJSON.object(root["channels"], "channels")
         guard Set(channels.keys) == Set(["stable", "dev"]) else {
             throw SoftwareUpdateError.invalid("channels 必须恰含 stable 与 dev")
@@ -663,7 +681,7 @@ private final class RedirectRejection: @unchecked Sendable {
     var value: Bool { lock.lock(); defer { lock.unlock() }; return rejected }
 }
 
-private class SoftwareUpdateRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+class SoftwareUpdateRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let rejection = RedirectRejection()
     var wasRejected: Bool { rejection.value }
 
@@ -795,9 +813,15 @@ struct SoftwareUpdateRequestObservation: Sendable {
 struct GitHubSoftwareUpdateTransport: SoftwareUpdateTransport {
     /// The live-check probe uses this to record every request without touching the request itself.
     let observer: (@Sendable (SoftwareUpdateRequestObservation) -> Void)?
+    /// Tests inject a stub URLProtocol; production keeps the hardened ephemeral configuration.
+    let sessionConfiguration: @Sendable () -> URLSessionConfiguration
 
-    init(observer: (@Sendable (SoftwareUpdateRequestObservation) -> Void)? = nil) {
+    init(observer: (@Sendable (SoftwareUpdateRequestObservation) -> Void)? = nil,
+         sessionConfiguration: @escaping @Sendable () -> URLSessionConfiguration = {
+             SoftwareUpdateRedirectDelegate.configuration()
+         }) {
         self.observer = observer
+        self.sessionConfiguration = sessionConfiguration
     }
 
     func data(from url: URL, maximumSize: Int) async throws -> Data {
@@ -805,7 +829,7 @@ struct GitHubSoftwareUpdateTransport: SoftwareUpdateTransport {
             throw SoftwareUpdateError.invalid("拒绝访问非 GitHub 发布来源")
         }
         let delegate = SoftwareUpdateRedirectDelegate()
-        let session = URLSession(configuration: SoftwareUpdateRedirectDelegate.configuration(), delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: sessionConfiguration(), delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -817,6 +841,12 @@ struct GitHubSoftwareUpdateTransport: SoftwareUpdateTransport {
                 observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "响应来源不在传输白名单"))
                 throw SoftwareUpdateError.invalid("更新响应来源不在传输白名单")
             }
+            // A rejected redirect can surface as the 3xx response itself; report the source error, not HTTP 302.
+            if let rejection = Self.responseError(status: http.statusCode, headers: [:], body: "",
+                                                  redirectRejected: true) {
+                observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "重定向不符合传输白名单"))
+                throw rejection
+            }
             if http.statusCode != 200 {
                 // At most 4 KiB of an error body, only to recognise GitHub's explicit rate-limit JSON.
                 var body = Data()
@@ -827,9 +857,11 @@ struct GitHubSoftwareUpdateTransport: SoftwareUpdateTransport {
                     }
                 } catch { }
                 observer?(SoftwareUpdateRequestObservation(url: url, status: http.statusCode, error: "HTTP \(http.statusCode)"))
-                throw SoftwareUpdateError.http(status: http.statusCode,
-                                               headers: Self.filteredHeaders(http),
-                                               body: String(decoding: body, as: UTF8.self))
+                if let failure = Self.responseError(status: http.statusCode, headers: Self.filteredHeaders(http),
+                                                    body: String(decoding: body, as: UTF8.self),
+                                                    redirectRejected: false) {
+                    throw failure
+                }
             }
             guard http.expectedContentLength <= Int64(maximumSize) else {
                 observer?(SoftwareUpdateRequestObservation(url: url, status: 200, error: "响应超过大小限制"))
@@ -848,26 +880,48 @@ struct GitHubSoftwareUpdateTransport: SoftwareUpdateTransport {
         } catch {
             if let failure = error as? SoftwareUpdateError { throw failure }
             if let urlError = error as? URLError {
+                let mapped = Self.mappedURLError(urlError, redirectRejected: delegate.wasRejected)
                 if delegate.wasRejected {
                     observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "重定向不符合传输白名单"))
-                    throw SoftwareUpdateError.invalid("更新来源重定向不符合白名单")
+                } else if let updateError = mapped as? SoftwareUpdateError {
+                    switch updateError {
+                    case .invalid:
+                        observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "证书校验失败"))
+                    case .network(let code):
+                        observer?(SoftwareUpdateRequestObservation(url: url, status: nil,
+                                                                   error: "网络错误 \(code.rawValue)"))
+                    default:
+                        break
+                    }
                 }
-                switch urlError.code {
-                case .cancelled:
-                    throw CancellationError()
-                case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
-                     .serverCertificateHasUnknownRoot, .clientCertificateRejected, .clientCertificateRequired,
-                     .secureConnectionFailed:
-                    observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "证书校验失败"))
-                    throw SoftwareUpdateError.invalid("更新来源证书校验失败")
-                default:
-                    observer?(SoftwareUpdateRequestObservation(url: url, status: nil,
-                                                               error: "网络错误 \(urlError.code.rawValue)"))
-                    throw SoftwareUpdateError.network(urlError.code)
-                }
+                throw mapped
             }
             observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "网络请求失败"))
             throw error
+        }
+    }
+
+    /// The pure response classification shared by production and tests: a rejected redirect wins over
+    /// the 3xx status, so the UI names the source rule instead of "HTTP 302".
+    static func responseError(status: Int, headers: [String: String], body: String,
+                              redirectRejected: Bool) -> SoftwareUpdateError? {
+        if redirectRejected { return .invalid("更新来源重定向不符合白名单") }
+        guard status != 200 else { return nil }
+        return .http(status: status, headers: headers, body: body)
+    }
+
+    /// The pure URLError -> transport-error mapping shared by production and tests.
+    static func mappedURLError(_ error: URLError, redirectRejected: Bool) -> Error {
+        if redirectRejected { return SoftwareUpdateError.invalid("更新来源重定向不符合白名单") }
+        switch error.code {
+        case .cancelled:
+            return CancellationError()
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot, .clientCertificateRejected, .clientCertificateRequired,
+             .secureConnectionFailed:
+            return SoftwareUpdateError.invalid("更新来源证书校验失败")
+        default:
+            return SoftwareUpdateError.network(error.code)
         }
     }
 

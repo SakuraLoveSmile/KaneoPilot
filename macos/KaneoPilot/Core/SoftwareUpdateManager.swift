@@ -323,8 +323,26 @@ final class SoftwareUpdateManager: ObservableObject {
                                                legacyTestBuilds: defaults.object(forKey: Keys.testBuilds) as? Bool)
         lastCheckedAt = defaults.object(forKey: Keys.checked) as? Date
         lastAttemptAt = defaults.object(forKey: Keys.attempted) as? Date
-        nextManualCheckAt = defaults.object(forKey: Keys.nextManual) as? Date
-        apiNotBefore = defaults.object(forKey: Keys.apiNotBefore) as? Date
+        // Persisted waits are re-clamped on every start: an expired value clears, a future one is
+        // bounded to 60 s…24 h even if the system clock moved backwards.
+        let initMoment = now()
+        func restoredGate(_ date: Date?) -> Date? {
+            guard let date, date > initMoment else { return nil }
+            return min(max(date, initMoment.addingTimeInterval(Self.minimumWait)),
+                       initMoment.addingTimeInterval(Self.maximumWait))
+        }
+        nextManualCheckAt = restoredGate(defaults.object(forKey: Keys.nextManual) as? Date)
+        apiNotBefore = restoredGate(defaults.object(forKey: Keys.apiNotBefore) as? Date)
+        if let nextManualCheckAt {
+            defaults.set(nextManualCheckAt, forKey: Keys.nextManual)
+        } else {
+            defaults.removeObject(forKey: Keys.nextManual)
+        }
+        if let apiNotBefore {
+            defaults.set(apiNotBefore, forKey: Keys.apiNotBefore)
+        } else {
+            defaults.removeObject(forKey: Keys.apiNotBefore)
+        }
         if let stored = defaults.object(forKey: Keys.nextAutomatic) as? Date {
             nextAutomaticCheckAt = stored
         } else {
@@ -362,6 +380,11 @@ final class SoftwareUpdateManager: ObservableObject {
         guard let allowed = apiNotBefore, now() < allowed else { return nil }
         return allowed
     }
+    /// The automatic retry time to show after a failed check; only meaningful while a failure is current.
+    var automaticRetryAt: Date? {
+        guard checkFailed, let next = nextAutomaticCheckAt, next > now() else { return nil }
+        return next
+    }
     /// A prerelease candidate is only usable while the selected channel follows it.
     private var candidateAllowed: Bool { release.map { effectiveChannel.allows($0.kind) } ?? false }
     var canDownload: Bool {
@@ -377,7 +400,7 @@ final class SoftwareUpdateManager: ObservableObject {
         if phase == .checking { return "正在检查更新…" }
         if checkFailed {
             switch phase {
-            case .current:
+            case .idle, .current:
                 if let lastCheckedAt {
                     return "本次检查失败，上次成功检查：\(lastCheckedAt.formatted(date: .abbreviated, time: .shortened))"
                 }
@@ -387,8 +410,9 @@ final class SoftwareUpdateManager: ObservableObject {
                     let label = release.isPrerelease ? "开发版 " : ""
                     return "上次检查发现的版本：\(label)\(release.version)（本次检查未刷新）"
                 }
+                return "本次检查失败，上次检查发现的版本未更新"
             default:
-                break
+                return "本次检查失败"
             }
         }
         switch phase {
@@ -484,7 +508,7 @@ final class SoftwareUpdateManager: ObservableObject {
                     settleAsCurrent()
                     return
                 }
-                let same = release == candidate
+                let same = release?.hasSameIdentity(as: candidate) ?? false
                 release = candidate
                 defaults.set(try JSONEncoder().encode(candidate), forKey: Keys.release)
                 pruneUpdateCache()
@@ -761,6 +785,8 @@ final class SoftwareUpdateManager: ObservableObject {
         removeCachedPackage(for: candidate)
         defaults.removeObject(forKey: Keys.release)
         release = nil; downloadedPackage = nil; progress = 0; errorMessage = nil
+        // The old failure and its diagnostics belonged to the withdrawn candidate.
+        checkFailed = false; checkDiagnostics = []
         // A check or hand-off that is still running settles the phase itself when it returns.
         if phase != .checking && phase != .preparing { phase = .idle }
         channelNotice = "更新通道已收窄，已移除待安装的\(label)。"

@@ -77,6 +77,10 @@ struct SoftwareUpdateSection: View {
                 Text("GitHub API 冷却中，预计 \(api.formatted(date: .omitted, time: .shortened)) 后恢复；仍可检查静态索引。")
                     .font(.kpSmall).foregroundStyle(.secondary)
             }
+            if let retry = updater.automaticRetryAt {
+                Text("预计 \(retry.formatted(date: .omitted, time: .shortened)) 自动重试")
+                    .font(.kpSmall).foregroundStyle(.secondary)
+            }
             if let result = updater.installationResult {
                 Text(result).font(.kpSmall).foregroundStyle(.secondary).textSelection(.enabled)
             }
