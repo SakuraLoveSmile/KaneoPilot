@@ -2290,8 +2290,8 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
 
         let secondary = try await failure(.http(status: 403, headers: ["retry-after": "30"], body: ""))
         check(secondary.fallback?.kind == .secondaryRateLimit
-              && secondary.apiNotBefore == moment.addingTimeInterval(35),
-              "403 with Retry-After is a secondary limit")
+              && secondary.apiNotBefore == moment.addingTimeInterval(60),
+              "403 with Retry-After is a secondary limit and the 60-second persisted minimum applies")
         let secondaryBody = try await failure(.http(status: 403, headers: [:],
                                                     body: #"{"message":"You have exceeded a secondary rate limit"}"#))
         check(secondaryBody.fallback?.kind == .secondaryRateLimit, "explicit secondary-limit JSON is recognised")
