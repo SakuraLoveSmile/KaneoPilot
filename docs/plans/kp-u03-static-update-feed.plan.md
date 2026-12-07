@@ -5,7 +5,7 @@
 让 Mac 客户端在共享代理出口的 GitHub 匿名 API 额度耗尽时，仍能正常发现正式版和开发版。正常检查改读本仓库的静态更新索引；索引不可用时有限回退既有 API；两个入口都失败时说明原因、恢复时间与上次成功检查时间。下载、校验、安装确认和用户数据边界沿用现有流程。
 
 - 项目：`personal-kaneopilot`；任务：`KP-U03`；创建日期：2026-12-07（Asia/Taipei）。
-- 实施状态：**实现中（T4 未通过）**。T1–T3 已在任务 worktree 实施并通过两轮独立复评/复验；T4 云端默认 preview 已执行，`macos-fixtures` 的 A9 断言失败，UI artifact 的 `source_sha` 为 PR merge commit 而非 run head，A11 未执行；T5 未开始。未发布、未创建远端更新索引。
+- 实施状态：**实现中（T4 未通过）**。T1–T3 已在任务 worktree 实施并通过两轮独立复评/复验；T4 云端默认 preview 已执行两次：`0c94b34` 修正 A9 后又暴露 A10 测试夹具的自动下载期望错误；A11 未执行；T5 未开始。未发布、未创建远端更新索引。
 - 权威交接件：本文件。执行记录继续写在本文件末尾，不复制到其他平台维护另一套规则。
 - 已确认方向：用户同意采用“静态更新索引 + 错误分类与退避”，并要求在独立任务 worktree 实施。本文件最初是交接方案；现已按实施指令推进 T1–T3，外部发布与远端索引操作仍未执行。
 - 本轮覆盖：Mac 更新器、Packages 发布与索引恢复入口、对应文档和验证。Android 客户端保持原更新方式与正式版规则；索引保留两平台资产信息，方便以后独立接入。
@@ -280,7 +280,7 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
 
 ### 执行记录（接手者追加）
 
-- 当前进度：T1–T3 已实施并完成两轮评审修复；T4 云端默认 preview 已执行但未通过（run 47770472419，`macos-fixtures` A9 断言失败；UI artifact `source_sha` 为 PR merge commit 而非 run head），A11 未执行；T5 未开始。
+- 当前进度：T1–T3 已实施并完成两轮评审修复；T4 云端默认 preview 已重跑（run 47774186153；A9 修正通过，A10 测试夹具自动下载期望失败），A11 未执行；T5 未开始。
 - 当前运行资源：无本任务后台服务、端口或生产数据。实现与计划均在任务 worktree/分支（`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`）；旧 Codex 交接 worktree 不再承载唯一计划，按既有 WIP 保全规则留待用户确认后清理，本任务不自动删除。
 - 后续每条记录填写：日期、代码 SHA/差异、环境/运行对象、实际命令或操作、结果与证据路径、未验证项。
 - 集成/发布记录填写：任务分支、PR、dev/main 各自包含关系、开发版标签与 run、索引 commit、GUI/公网结果、工作树清理核对结果。用户明确确认前不得填“已验收”。
@@ -320,3 +320,11 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
   - artifact/证据：`macos-check-reports-552-fixtures-a`（7,347 B，API digest `sha256:430287e8…`）已下载到 `/tmp/kp-u03-t4-47770472419/reports-a`；`macos-update-fixture-552` 不存在（上传条件为 fixture step success），因此无 fixture sidecar 可核。`macos-update-ui-552`（GitHub artifact 35,003,746 B）已下载到 `/tmp/kp-u03-t4-47770472419/ui`：`KaneoPilot-update-ui.zip` 35,918,385 B、SHA-256 `589e8223…` 与 `ui-metadata.json` 的 `sha256/size` 一致，`build_number=552`、`bundle_identifier=local.kaneopilot.software-update-check`；但其 `source_sha=e8920bc6…` 是 PR merge commit（`Merge 070ec22… into 7c4b2d3…`），不等于 run head `070ec22…`。按 T4 第 3 步身份不符即停止，未解包/启动 UI，未做 codesign/A11 核验。`macos-arm64-local-signed-552` 39,174,991 B 存在但未使用。
   - A11：未执行（五个 UI 场景、900×600/1180×760、浅深色均无实测）；A12/T5 未执行；未运行 `--live-check`，未创建/更新 updates 分支或 Release，未下载/安装更新包。
   - T4 结论：**未通过**，阻塞在 `run-software-update-fixtures` 的 A9 断言与 UI artifact 的 `source_sha` 身份不符（PR merge commit `e8920bc6…` ≠ run head `070ec22…`）；需后续修复测试期望/明确契约，并明确 PR merge commit 构建的验收口径或改用 head 绑定的运行方式后重跑 Packages。不得写“已验收”。
+
+- 2026-12-07 T4 重跑（代码 head `0c94b349fc10fdfb897c1dd8a1a0cb6c0ba4babb`；PR [#45](https://github.com/SakuraLoveSmile/KaneoPilot/pull/45) draft→dev；run `47774186153` / `#556` / `pull_request` / https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47774186153）：
+  - 修正核验：`0c94b34` 仅改 `macos/tests/software_update_main.swift` 2 行（`35`→`60` 与说明）；本地 `python3 -m unittest discover -s scripts/tests` 297 通过；`git diff --check` 通过；推送后远端 head `0c94b34` 与本地一致。PR merge built SHA `4292ad003939fccfe503cdcea632db8b5af3ea1d`；其 tree `3828969e…` 与本地 head `0c94b34` tree 完全相等，parents 为 `7c4b2d3…` 与 `0c94b34…`。
+  - Packages 默认 preview：`route`/`identity`/`checks`（10 个矩阵 job）/`android`/`macos-package`/`macos-fixtures (b)`/`codex-platforms` success；`macos-fixtures (a)` failure；`publish`/`refresh-update-index`/`macos-session-fulltext-probe` skipped；overall failure。
+  - 失败：A9 的 `403 Retry-After` 60 秒用例已通过；新失败在 `staticIndexSchedulingChecks` 的 `an index success is allowed during the API cooldown and keeps it`（`macos/tests/software_update_main.swift:2402`）。`restarted` 未设置 `automaticallyDownloads = false`；重启后默认自动下载开启，成功检查后进入 `.ready`，测试却期望 `.available`（自动下载分支见 `SoftwareUpdateManager.swift:523`）。A6–A9 在该断言前未失败；A10 及后续未执行。仍是测试夹具/期望问题，非生产行为失败；本阶段未改代码。
+  - artifact：`macos-check-reports-556-fixtures-a`（7,355 B，digest `sha256:f3b142…`）已下载到 `/tmp/kp-u03-t4-r2-47774186153/reports-a`；`macos-update-fixture-556` 不存在（fixture step 失败，上传条件不满足），无 fixture sidecar。`macos-update-ui-556`（GitHub artifact 35,004,048 B，digest `sha256:978bff…`）已下载到 `/tmp/kp-u03-t4-r2-47774186153/ui`：`KaneoPilot-update-ui.zip` 35,918,391 B、SHA-256 `36fb6bae…` 与 `ui-metadata.json` 一致，`build_number=556`、`bundle_identifier=local.kaneopilot.software-update-check`、`source_sha=4292ad00…`；解包 `codesign --verify --deep --strict` 通过，但按 fixture 失败停止，未启动 UI。`macos-arm64-local-signed-556` 38,268,253 B 存在但未使用。
+  - A11：未执行（五个 UI 场景、900×600/1180×760、浅深色均无实测）；A12/T5 未执行；未运行 `--live-check`，未创建/更新 updates 分支或 Release，未下载/安装更新包。
+  - T4 结论：**仍未通过**，阻塞在 A10 测试夹具的自动下载期望；修复后需再次重跑 Packages。不得写“已验收”。
