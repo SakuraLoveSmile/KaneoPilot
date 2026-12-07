@@ -537,7 +537,8 @@ final class SoftwareUpdateManager: ObservableObject {
     }
 
     private func message(for failure: SoftwareUpdateCheckFailure) -> String {
-        let parts = [failure.primary, failure.fallback].compactMap { $0 }
+        var parts: [SoftwareUpdateCheckFailure.Part] = [failure.primary]
+        if let fallback = failure.fallback { parts.append(fallback) }
         func time(_ date: Date?) -> String {
             guard let date else { return "稍后重试" }
             return "预计 \(date.formatted(date: .omitted, time: .shortened)) 后恢复"

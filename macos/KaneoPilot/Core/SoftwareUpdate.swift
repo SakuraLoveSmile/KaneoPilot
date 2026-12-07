@@ -934,7 +934,9 @@ struct SoftwareUpdateCheckFailure: Error, LocalizedError, Sendable {
     var errorDescription: String? { primary.detail }
 
     var sourceDiagnostics: [String] {
-        [primary, fallback].compactMap { $0 }.map { part in
+        var parts: [Part] = [primary]
+        if let fallback { parts.append(fallback) }
+        return parts.map { part in
             let label: String
             switch part.source {
             case .index: label = "静态索引"

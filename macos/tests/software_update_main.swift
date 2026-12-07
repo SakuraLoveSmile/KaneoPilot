@@ -2089,14 +2089,6 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             primary: .init(source: .api, kind: .unavailable, status: nil, notBefore: nil,
                            detail: "更新来源暂不可用", allowsFallback: true),
             fallback: nil, apiNotBefore: nil, skippedFallback: false)
-        let rateLimited = SoftwareUpdateCheckFailure(
-            primary: .init(source: .index, kind: .unavailable, status: nil, notBefore: nil,
-                           detail: "更新来源暂时无法连接", allowsFallback: true),
-            fallback: .init(source: .api, kind: .rateLimited, status: 403,
-                            notBefore: moment.addingTimeInterval(300), detail: "GitHub API 请求额度已用完",
-                            allowsFallback: true),
-            apiNotBefore: moment.addingTimeInterval(300), skippedFallback: false)
-
         func makeManager(_ name: String, _ service: any SoftwareUpdateServing,
                          defaults: UserDefaults? = nil,
                          version: String = "0.5.0", build: String = "5") -> SoftwareUpdateManager {
@@ -2142,6 +2134,13 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let started = clock.now
+        let rateLimited = SoftwareUpdateCheckFailure(
+            primary: .init(source: .index, kind: .unavailable, status: nil, notBefore: nil,
+                           detail: "更新来源暂时无法连接", allowsFallback: true),
+            fallback: .init(source: .api, kind: .rateLimited, status: 403,
+                            notBefore: started.addingTimeInterval(300), detail: "GitHub API 请求额度已用完",
+                            allowsFallback: true),
+            apiNotBefore: started.addingTimeInterval(300), skippedFallback: false)
         let persistService = ScriptedService([.failure(rateLimited)])
         let first = makeManager("persist-a", persistService, defaults: defaults)
         await first.check()
