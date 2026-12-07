@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -567,8 +568,9 @@ def reconcile(api, dry_run=False, moment=None, log=print):
             sources = read_sources(api)
         except FeedError:
             raise
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, urllib.error.URLError) as error:
             # Keep the CLI message readable instead of a traceback; the original text is preserved.
+            # URLError covers HTTPError (a 404 for a streaming asset) and ordinary network failures.
             raise FeedError("生成更新索引失败: %s" % error) from None
         fresh = compose(sources, moment)
         validate_feed(fresh)
@@ -594,9 +596,14 @@ def reconcile(api, dry_run=False, moment=None, log=print):
             continue
         except FeedError:
             raise
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, urllib.error.URLError) as error:
             raise FeedError("写入更新索引失败: %s" % error) from None
-        verify_written(api, commit_sha, payload)
+        try:
+            verify_written(api, commit_sha, payload)
+        except FeedError:
+            raise
+        except (ValueError, RuntimeError, urllib.error.URLError) as error:
+            raise FeedError("读回更新索引失败: %s" % error) from None
         log("已更新索引: ref=refs/heads/%s commit=%s；%s" % (BRANCH, commit_sha, summary))
         log("索引 ref 已更新；Raw/CDN 公开入口的可见性需另行核验，本次未确认")
         return {"status": "updated", "commit": commit_sha, "summary": summary}
@@ -629,7 +636,7 @@ def main(argv=None):
     api = release_bundle.GitHub(repository, token)
     try:
         reconcile(api, dry_run=args.dry_run)
-    except (ValueError, RuntimeError) as error:
+    except (ValueError, RuntimeError, urllib.error.URLError) as error:
         raise SystemExit("更新索引失败: " + str(error)) from None
     return 0
 

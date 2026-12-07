@@ -842,10 +842,11 @@ struct GitHubSoftwareUpdateTransport: SoftwareUpdateTransport {
                 throw SoftwareUpdateError.invalid("更新响应来源不在传输白名单")
             }
             // A rejected redirect can surface as the 3xx response itself; report the source error, not HTTP 302.
-            if let rejection = Self.responseError(status: http.statusCode, headers: [:], body: "",
-                                                  redirectRejected: true) {
+            // This must depend on the delegate, not on the status: every 200/403/500 would otherwise be
+            // misclassified as a redirect failure before its body is read.
+            if delegate.wasRejected {
                 observer?(SoftwareUpdateRequestObservation(url: url, status: nil, error: "重定向不符合传输白名单"))
-                throw rejection
+                throw SoftwareUpdateError.invalid("更新来源重定向不符合白名单")
             }
             if http.statusCode != 200 {
                 // At most 4 KiB of an error body, only to recognise GitHub's explicit rate-limit JSON.

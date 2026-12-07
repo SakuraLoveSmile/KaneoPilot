@@ -254,6 +254,9 @@ final class SoftwareUpdateManager: ObservableObject {
                 if automaticallyChecks && !isPreview { Task { await check() } }
             } else {
                 discardPrereleaseCandidate()
+                // A narrowing selection discards any check failure tied to the old candidate, even when
+                // there was no prerelease candidate left to clear it inside discardPrereleaseCandidate.
+                clearDiscardedCandidateFailure()
             }
         }
     }
@@ -412,7 +415,8 @@ final class SoftwareUpdateManager: ObservableObject {
                 }
                 return "本次检查失败，上次检查发现的版本未更新"
             default:
-                return "本次检查失败"
+                // Downloading/preparing/exiting may follow a failed refresh; the normal phase text wins.
+                break
             }
         }
         switch phase {
@@ -618,7 +622,9 @@ final class SoftwareUpdateManager: ObservableObject {
         guard canDownload, let selected = release else { return }
         downloadGeneration += 1
         let generation = downloadGeneration
-        phase = .downloading; errorMessage = nil; progress = 0
+        phase = .downloading
+        // The candidate stays, but a failure from the previous refresh must not hide download progress.
+        errorMessage = nil; checkFailed = false; checkDiagnostics = []; progress = 0
         // Kept so that closing the test channel can stop a running download of a test build.
         let task: Task<URL, Error> = Task { [service, cacheURL] in
             try await service.download(selected, cacheDirectory: cacheURL) { [weak self] value in
@@ -649,7 +655,8 @@ final class SoftwareUpdateManager: ObservableObject {
 
     func installAndRestart() async {
         guard canInstall, let selected = release, let package = downloadedPackage else { return }
-        phase = .preparing; errorMessage = nil
+        phase = .preparing
+        errorMessage = nil; checkFailed = false; checkDiagnostics = []
         do {
             if Bundle.main.bundleIdentifier == "local.kaneopilot",
                NSRunningApplication.runningApplications(withBundleIdentifier: "local.kaneopilot")
@@ -784,14 +791,20 @@ final class SoftwareUpdateManager: ObservableObject {
         }
         removeCachedPackage(for: candidate)
         defaults.removeObject(forKey: Keys.release)
-        release = nil; downloadedPackage = nil; progress = 0; errorMessage = nil
-        // The old failure and its diagnostics belonged to the withdrawn candidate.
-        checkFailed = false; checkDiagnostics = []
+        release = nil; downloadedPackage = nil; progress = 0
+        clearDiscardedCandidateFailure()
         // A check or hand-off that is still running settles the phase itself when it returns.
         if phase != .checking && phase != .preparing { phase = .idle }
         channelNotice = "更新通道已收窄，已移除待安装的\(label)。"
         // The narrower channel's candidate was not stored, so look for it again at the next due check.
         markAutomaticDueNow()
+    }
+
+    /// A failure/diagnostic belongs to the candidate being discarded; clear it with the candidate.
+    private func clearDiscardedCandidateFailure() {
+        checkFailed = false
+        checkDiagnostics = []
+        errorMessage = nil
     }
 
     /// The check found nothing to install: no candidate, no saved record, and no package of an installed or

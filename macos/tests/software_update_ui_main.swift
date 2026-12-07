@@ -309,6 +309,7 @@ private final class UpdateUIController: ObservableObject {
             "check_diagnostics": updater.checkDiagnostics,
             "next_manual_check_at": updater.nextManualCheckAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
             "next_automatic_check_at": updater.nextAutomaticCheckAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+            "automatic_retry_at": updater.automaticRetryAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
             "api_not_before": updater.apiNotBefore.map { ISO8601DateFormatter().string(from: $0) } ?? "",
             "can_download": updater.canDownload, "can_install": updater.canInstall,
             "receives_test_builds": updater.channel != .stable, "test_channel_active": updater.prereleaseChannelActive,

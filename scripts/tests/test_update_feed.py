@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import urllib.parse
 
 
@@ -76,6 +77,7 @@ class FakeAPI:
         self.tamper_next_blob = False
         self.tamper_blobs = set()
         self.tree_truncated = False
+        self.stream_failure = None
         self._next = 100
 
     def next_sha(self, prefix):
@@ -245,6 +247,8 @@ class FakeAPI:
     @contextlib.contextmanager
     def stream(self, path):
         self.streams.append(path)
+        if self.stream_failure is not None:
+            raise self.stream_failure
         yield io.BytesIO(self.asset_content[int(path.rsplit("/", 1)[1])])
 
     def channels(self):
@@ -523,6 +527,15 @@ class FailureTests(FeedCase):
         self.api.writes.clear()
         self.api.tree_truncated = True
         with self.assertRaisesRegex(update_feed.FeedError, "截断"):
+            self.reconcile()
+        self.assert_no_writes()
+
+    def test_a_streaming_asset_network_failure_is_a_readable_feed_error(self):
+        apk = self.api.releases["v0.6.0"]["assets"][0]
+        apk.pop("digest")
+        self.api.stream_failure = urllib.error.HTTPError(
+            apk["browser_download_url"], 404, "Not Found", {}, None)
+        with self.assertRaisesRegex(update_feed.FeedError, "生成更新索引失败.*404"):
             self.reconcile()
         self.assert_no_writes()
 

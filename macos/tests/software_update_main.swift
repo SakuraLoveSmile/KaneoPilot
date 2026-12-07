@@ -1620,6 +1620,41 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         }
     }
 
+    /// First check offers a candidate, later checks fail, and a download is held so status text is observable.
+    private actor HeldDownloadCandidateService: SoftwareUpdateServing {
+        let release: SoftwareRelease
+        let failure: SoftwareUpdateCheckFailure
+        private var checks = 0
+        private var started = false
+        private var held: CheckedContinuation<Void, Never>?
+
+        init(release: SoftwareRelease, failure: SoftwareUpdateCheckFailure) {
+            self.release = release
+            self.failure = failure
+        }
+
+        func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+            checks += 1
+            if checks == 1 { return SoftwareUpdateCheckResult(candidate: release, source: .index) }
+            throw failure
+        }
+
+        func download(_ release: SoftwareRelease, cacheDirectory: URL,
+                      progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+            started = true
+            await withCheckedContinuation { held = $0 }
+            let package = release.packageURL(in: cacheDirectory)
+            try FileManager.default.createDirectory(at: package.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try packageBytes.write(to: package)
+            progress(1)
+            return package
+        }
+
+        func hasStarted() -> Bool { started }
+        func releaseDownload() { held?.resume(); held = nil }
+    }
+
     private actor CancellingService: SoftwareUpdateServing {
         private var started = false
         func hasStarted() -> Bool { started }
@@ -1713,6 +1748,9 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             URLError(.serverCertificateUntrusted), redirectRejected: false))?.contains("证书") == true,
             "a certificate failure maps to an invalid source error")
         check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.serverCertificateHasBadDate), redirectRejected: false))?.contains("证书") == true,
+            "an expired certificate maps to the same invalid source error")
+        check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
             URLError(.timedOut), redirectRejected: true))?.contains("重定向") == true,
             "a rejected redirect wins over a URLError")
         if case .network(let code)? = GitHubSoftwareUpdateTransport.mappedURLError(
@@ -1757,13 +1795,19 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         check(forwardedAllowed != nil && forwardedAllowed?.value(forHTTPHeaderField: "Authorization") == nil,
               "an allowed redirect drops credentials")
 
+        // A normal 200 metadata response must not be mistaken for a redirect failure.
+        let successBody = Data("{\"ok\":true}".utf8)
+        state.respond(SoftwareUpdateSource.latestURL, status: 200, body: successBody)
+        let transport = GitHubSoftwareUpdateTransport(sessionConfiguration: { Self.stubConfiguration() })
+        let successData = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
+        check(successData == successBody, "a normal 200 response is returned without a redirect error")
+
         // A real transport with injected URLProtocol: 4 KiB error body and only the allowed limit headers.
         state.respond(SoftwareUpdateSource.latestURL, status: 403,
                       headers: ["Retry-After": "30", "X-RateLimit-Remaining": "0",
                                 "X-RateLimit-Reset": "1800000120", "Date": "Fri, 15 Jan 2027 08:00:00 GMT",
                                 "X-Secret": "leak"],
                       body: Data(repeating: UInt8(ascii: "x"), count: 5000))
-        let transport = GitHubSoftwareUpdateTransport(sessionConfiguration: { Self.stubConfiguration() })
         do {
             _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
             check(false, "a 403 response must throw")
@@ -1998,11 +2042,18 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
 
         // Structural and schema failures never fall back.
         let bodyTooLong = String(repeating: "中", count: 6000)
+        // JSONSerialization renders Swift Double 1.0 as "1"; build the real raw 1.0 payload by bytes.
+        let rawIndexText = String(decoding: fixture.indexData, as: UTF8.self)
+        let schemaFloatOneText = rawIndexText.replacingOccurrences(
+            of: "\"schema_version\": 1", with: "\"schema_version\": 1.0")
+        check(schemaFloatOneText.contains("\"schema_version\": 1.0"),
+              "the raw schema-version 1.0 payload is really constructed")
+        let schemaFloatOneData = Data(schemaFloatOneText.utf8)
         let variants: [(String, Data)] = [
             ("bad json", Data("{".utf8)),
             ("schema bool", try feedVariant(fixture) { $0["schema_version"] = true }),
             ("schema float", try feedVariant(fixture) { $0["schema_version"] = 1.5 }),
-            ("schema float one", try feedVariant(fixture) { $0["schema_version"] = 1.0 }),
+            ("schema float one", schemaFloatOneData),
             ("schema 2", try feedVariant(fixture) { $0["schema_version"] = 2 }),
             ("repository", try feedVariant(fixture) { $0["repository"] = "Other/Repo" }),
             ("generated_at", try feedVariant(fixture) { $0["generated_at"] = "2026-12-07 02:30:00" }),
@@ -2117,7 +2168,8 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         let nonFallback: [(String, Error)] = [
             ("certificate", SoftwareUpdateError.invalid("更新来源证书校验失败")),
             ("redirect", SoftwareUpdateError.invalid("更新来源重定向不符合白名单")),
-            ("oversize", SoftwareUpdateError.invalid("更新索引超过 512 KiB"))]
+            ("oversize", SoftwareUpdateError.invalid("更新索引超过 512 KiB")),
+            ("302", SoftwareUpdateError.http(status: 302, headers: [:], body: ""))]
         for (label, failure) in nonFallback {
             let feed = FeedTransport(manifests: apiManifests)
             feed.indexFailure = failure
@@ -2450,10 +2502,11 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             fallback: nil, apiNotBefore: nil, skippedFallback: false)
 
         func makeManager(_ name: String, _ service: any SoftwareUpdateServing,
+                         installer: any SoftwareUpdateInstalling = FixtureInstaller(),
                          version: String = "0.1.0") -> SoftwareUpdateManager {
             let suite = "local.kaneopilot.update-state-\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suite)!
-            return SoftwareUpdateManager(service: service, installer: FixtureInstaller(),
+            return SoftwareUpdateManager(service: service, installer: installer,
                 defaults: defaults, currentVersion: version, currentBuild: "10",
                 targetURL: root.appendingPathComponent("state-\(name)/KaneoPilot.app"),
                 cacheURL: root.appendingPathComponent("state-\(name)", isDirectory: true),
@@ -2556,6 +2609,65 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
               && discardManager.errorMessage == nil && discardManager.release == nil,
               "narrowing the channel clears the failure tied to the withdrawn candidate")
         discardManager.stop()
+
+        // A failure kept next to a candidate must not hide later download/prepare/exit status.
+        let statusService = HeldDownloadCandidateService(release: newer, failure: failure)
+        let gatedInstaller = GatedInstaller()
+        let statusManager = makeManager("status-after-failure", statusService, installer: gatedInstaller)
+        statusManager.automaticallyDownloads = false
+        await statusManager.check()
+        check(statusManager.phase == .available, "the status fixture offers the candidate first")
+        clock.advance(61)
+        await statusManager.check()
+        check(statusManager.phase == .available && statusManager.checkFailed
+              && statusManager.statusText.contains("上次检查发现的版本"),
+              "the status fixture keeps the candidate after a failed refresh")
+        let statusDownload = Task { @MainActor in await statusManager.download() }
+        var downloadStarted = false
+        for _ in 0..<200 {
+            downloadStarted = await statusService.hasStarted()
+            if downloadStarted { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        check(downloadStarted && statusManager.phase == .downloading
+              && statusManager.statusText.contains("正在下载")
+              && !statusManager.statusText.contains("本次检查失败"),
+              "download progress replaces the previous check failure text")
+        await statusService.releaseDownload()
+        await statusDownload.value
+        check(statusManager.phase == .ready && !statusManager.statusText.contains("本次检查失败"),
+              "the ready text is not overridden by the earlier failure")
+        let statusInstall = Task { @MainActor in await statusManager.installAndRestart() }
+        var preparing = false
+        for _ in 0..<200 {
+            preparing = await gatedInstaller.isWaiting()
+            if preparing { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        check(preparing && statusManager.phase == .preparing
+              && statusManager.statusText.contains("正在校验并准备安装")
+              && !statusManager.statusText.contains("本次检查失败"),
+              "preparing status is not overridden by the earlier failure")
+        await gatedInstaller.open()
+        await statusInstall.value
+        check(statusManager.phase == .waitingForExit
+              && statusManager.statusText.contains("正在保存草稿并安全退出")
+              && !statusManager.statusText.contains("本次检查失败"),
+              "exit status is not overridden by the earlier failure")
+        statusManager.stop()
+
+        // Narrowing without a prerelease candidate still clears the previous check failure.
+        let noCandidateService = ScriptedService([.failure(failure)])
+        let noCandidate = makeManager("narrow-no-candidate", noCandidateService)
+        await noCandidate.check()
+        check(noCandidate.phase == .idle && noCandidate.checkFailed
+              && !noCandidate.checkDiagnostics.isEmpty && noCandidate.errorMessage != nil,
+              "the no-candidate fixture records a failed first check")
+        noCandidate.channel = .stable
+        check(!noCandidate.checkFailed && noCandidate.checkDiagnostics.isEmpty
+              && noCandidate.errorMessage == nil,
+              "narrowing without a prerelease candidate clears the failure and diagnostics")
+        noCandidate.stop()
 
         // Cancellation: no error, no phase change, no schedule rewrite.
         let cancellingService = CancellingService()

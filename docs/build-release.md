@@ -189,7 +189,8 @@ Android 下载后先核对 APK 包名、版本、`versionCode`、发布证书指
 - 开发版候选：正常检查在索引的 `dev` 与 `stable` 两个 entry 中按共享排序取更高者；只有索引暂不可用并回退 API 时，才使用 `GET /repos/SakuraLoveSmile/KaneoPilot/releases?per_page=100`，只保留 `prerelease=true`、`-dev.N` 形态的条目，并自行排序（GitHub 列表按提交日期排序且只取前 100 条）。胜出候选的 manifest 必须 `channel` 为 `dev`、`build_number` 等于 B、`base_version` 与 `branch` 合规。胜出候选校验失败就是错误，不退回另一个。
 - 正常检查只读静态索引，匿名 GitHub API 请求数为 **0**；索引成功时不得再请求 API。仅索引遇到[允许回退的暂不可用错误](#索引不可用时的回退错误分类与恢复时间)时，才回退原 API 一次：正式版通道最多 1 次、开发版通道最多 2 次（上限，不是固定请求数）。索引/清单结构、身份、哈希、通道、schema 或证书错误不回退，也不换较旧候选。
 - 把通道收窄到「正式版」时，待安装的开发版候选、缓存包、进行中的下载和持久化记录一并清除；已装开发版保持不动，等待更高版本。
-- 传输白名单放行固定索引 URL（`https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json`，仅此一条 Raw 路径）、latest、上述列表 URL，以及 `…/releases/download/vX.Y.Z[-dev.B]/<manifest.json 或对应安装包>`；目标包名 `KaneoPilot-X.Y.Z[-dev.B]-macos-arm64.dmg`。资产解析白名单保留历史 `-test.N` 标签只为读取旧记录；两档客户端通道都不提供测试版。
+- 传输白名单放行固定索引 URL（`https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json`，仅此一条 Raw 路径）、latest、上述列表 URL，以及 `…/releases/download/<合规标签>/<manifest.json 或对应安装包>`；历史 `-test.N` 标签仍在传输白名单内，但两档客户端通道都不提供测试版。目标包名 `KaneoPilot-X.Y.Z[-dev.B]-macos-arm64.dmg`。
+- 资产解析白名单同样保留历史 `-test.N` 形态，只为读取旧记录；通道过滤独立保证测试版不会被提供给用户。
 - 自动下载仅在「开发版通道 + 自动下载开启」时进行；安装前仍需用户确认，界面显示「开发版」标记与来源分支。
 - 开发版 Mac App 的 `CFBundleShortVersionString` 是 `X.Y.Z-dev.B`、`CFBundleVersion` 是 B；安装助手按同一排序规范只安装更高的版本，涉及预发布时构建号也须更高。
 - 旧测试版构建（`X.Y.Z-test.B`）会被识别为预发布，但两条通道都不再提供它：要回到开发版线，需手动安装一次开发版安装包。
