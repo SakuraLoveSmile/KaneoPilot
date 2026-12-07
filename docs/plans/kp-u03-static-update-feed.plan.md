@@ -306,7 +306,7 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
 
 - 2026-12-07 T4 前复评修复轮（基线 HEAD `eada57c`；修复提交 `ad3b008`）：
   - Blocker：删除 `data(from:)` 中失效的通用重定向预检查；改为 `delegate.wasRejected` 直接判断（外部跳转即 invalid），非 200 先读最多 4 KiB 正文、过滤限流头后再以 `responseError(redirectRejected: false)` 分类，200 正常流不再经过重定向错误。新增真实 200 成功、403 正文/头过滤、200 超限、拒绝重定向、非拒绝 302 普通分类用例。
-  - Major：`statusText` `default` 改为 `break`，下载/准备/退出的正常文案恢复；`download()` 与 `installAndRestart()` 开始时清除 `checkFailed/checkDiagnostics`（保留候选与包）；新增失败保留候选后下载/准备/退出状态测试。Swift `schema float one` 改为对夹具原始字节把 `"schema_version": 1` 替换为 `1.0`，先断言 payload 含 `1.0` 再验证拒绝。计划记录按本节重写，不再声称上一轮 16 项全部修复。
+  - Major：`statusText` `default` 改为 `break`，下载/准备/退出的正常文案恢复；`download()` 与 `installAndRestart()` 开始时清除 `checkFailed/checkDiagnostics`（保留候选与包）；新增失败保留候选后下载/准备/退出状态测试。Swift `schema float one` 改为对夹具原始字节把 `"schema_version": 1` 替换为 `1.0`，先断言 payload 含 `1.0` 再验证拒绝。计划记录按本节重写，上一轮不再按“全部修复”表述。
   - Minor：发布端捕获 `urllib.error.URLError`（含 HTTPError）并包装为可读 `FeedError`（read_sources/write_branch/verify_written/main），新增缺 digest 流式 404 可读失败用例；UI state 增加 `automatic_retry_at`；通道收窄即使无 prerelease 候选也统一清除旧失败/诊断/错误（新增测试）；build-release 分开表述传输白名单与资产解析白名单；ui-spec 改为“正式版最多 1 次、开发版最多 2 次 API 请求”；证书映射补充 `.serverCertificateHasBadDate`。
   - 环境：macOS arm64 本机，Python 3.13.18；未运行 swiftc/Xcode/fixture/UI。
   - 实际命令与结果：`python3 -m unittest discover -s scripts/tests -v` → 297 个通过；`python3 -m unittest discover -s scripts/tests -p 'test_update_feed.py'` → 44 个通过；`python3 -m py_compile scripts/update_feed.py` → 通过；`bash -n macos/tests/run-software-update-fixtures.sh` → 通过；`git diff --check` → 通过。
