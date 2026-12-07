@@ -5,9 +5,9 @@
 让 Mac 客户端在共享代理出口的 GitHub 匿名 API 额度耗尽时，仍能正常发现正式版和开发版。正常检查改读本仓库的静态更新索引；索引不可用时有限回退既有 API；两个入口都失败时说明原因、恢复时间与上次成功检查时间。下载、校验、安装确认和用户数据边界沿用现有流程。
 
 - 项目：`personal-kaneopilot`；任务：`KP-U03`；创建日期：2026-12-07（Asia/Taipei）。
-- 实施状态：**实现中（T4 已执行：A6–A10 与双尺寸深色 A11 通过；浅色外观未验证）**。T1–T3 已在任务 worktree 实施并通过两轮独立复评/复验；T4 云端默认 preview run `47777294313` 全部必需 job 通过，A6–A10 584 assertions 通过，A11 五场景在 1180×760/900×600 深色通过；T5 未开始。未发布、未创建远端更新索引。
+- 实施状态：**待体验（浅色外观未在共享桌面核验；其余验证通过；仅合 dev，main 未包含）**。T1–T5 已执行：T4 preview run `47777294313` 全部必需 job 通过，A6–A10 584 assertions 通过，A11 五场景在 1180×760/900×600 深色通过；T5 已合入 `dev`、初始化 `updates` 索引并发布开发版 `v0.6.2-dev.561`，A12 只读探针通过。用户明确确认前不得写“已验收”。
 - 权威交接件：本文件。执行记录继续写在本文件末尾，不复制到其他平台维护另一套规则。
-- 已确认方向：用户同意采用“静态更新索引 + 错误分类与退避”，并要求在独立任务 worktree 实施。本文件最初是交接方案；现已按实施指令推进 T1–T3，外部发布与远端索引操作仍未执行。
+- 已确认方向：用户同意采用“静态更新索引 + 错误分类与退避”，并要求在独立任务 worktree 实施。本文件最初是交接方案；现已按实施指令完成 T1–T5（合入 dev、初始化索引、发布开发版），正式稳定版与 main 回合仍未执行。
 - 本轮覆盖：Mac 更新器、Packages 发布与索引恢复入口、对应文档和验证。Android 客户端保持原更新方式与正式版规则；索引保留两平台资产信息，方便以后独立接入。
 - 不增加服务端、域名、付费服务、客户端 Token、第三方依赖或 SQLite 迁移。不改变版本排序、通道默认值、自动下载偏好、安装确认、安装助手及安全退出规则。
 
@@ -280,8 +280,8 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
 
 ### 执行记录（接手者追加）
 
-- 当前进度：T1–T3 已实施并完成两轮评审修复；T4 云端默认 preview run 47777294313 通过（A6–A10 584 assertions；A11 五场景双尺寸深色通过，浅色外观未验证）；T5 未开始。
-- 当前运行资源：无本任务后台服务、端口或生产数据。实现与计划均在任务 worktree/分支（`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`）；旧 Codex 交接 worktree 不再承载唯一计划，按既有 WIP 保全规则留待用户确认后清理，本任务不自动删除。
+- 当前进度：T1–T5 已执行；T4 preview run 47777294313 通过（A6–A10 584 assertions；A11 五场景双尺寸深色通过，浅色外观未验证）；T5 已合入 dev、初始化索引、发布 v0.6.2-dev.561 并通过 A12；状态“待体验”。
+- 当前运行资源：无本任务后台服务、端口或生产数据。任务 worktree 与本地任务分支仍保留（`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`）；已核对无未提交改动且 6ed4dbf 已合入 dev，但当前环境安全策略阻止自动 `git worktree remove`/本地分支删除，需用户确认后清理。旧 Codex 交接 worktree 同样保留，待用户确认。
 - 后续每条记录填写：日期、代码 SHA/差异、环境/运行对象、实际命令或操作、结果与证据路径、未验证项。
 - 集成/发布记录填写：任务分支、PR、dev/main 各自包含关系、开发版标签与 run、索引 commit、GUI/公网结果、工作树清理核对结果。用户明确确认前不得填“已验收”。
 - 2026-12-07 T1+T2 实施（本阶段；worktree `/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`，基线 `origin/dev` `7c4b2d344e46e6306589e3e625d6750eb2fa764d`）：
@@ -338,3 +338,15 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
   - A11：五个场景均生成 `state.json`/`actions.jsonl`；`ui-capture/<scenario>/check.json` 全部 `errors: []`。rate-limit（phase idle、check_failed、额度已用完+恢复时间、api_not_before/next_manual/automatic_retry 有值）；access-denied（普通 403、无 api_not_before）；network-failure（暂不可用、不冒充额度耗尽）；stale-result（phase ready、check_failed、release 0.2.0、上次检查发现的版本、can_install）；recovery（phase ready、check_failed false、check_source index、release 0.2.0、已下载并校验）。窗口 bounds JSON 为 1180×760 与 900×600；深色截图在 `/tmp/kp-u03-t4-r3-47777294313/ui-capture/<scenario>/window-{1180x760,900x600}.png`。浅色未验证：以 `-AppleInterfaceStyle Light` 启动仍为深色，且未修改系统全局外观。
   - A12/T5 未执行；未创建/更新 updates 分支或 Release；未运行 `--live-check`；未下载/安装更新包。
   - T4 结论：A6–A10 通过，A11 五场景双尺寸深色通过，浅色外观未验证；不得写“已验收”；T5 由主控处理。
+
+- 2026-12-07 T5 合入、索引初始化与开发版发布（主控执行；任务分支 `feat/20261207-kp-u03-static-update-feed`，最终任务提交 `6ed4dbf986f949215fe21460204ed143e61a6b0c`）：
+  - 合入：PR [#45](https://github.com/SakuraLoveSmile/KaneoPilot/pull/45) 标记 ready 后以 merge commit `065ab6e73dea391adeced6ba214caa00061bc314` 合入 `dev`；`065ab6e^{tree}` 与 `6ed4dbf^{tree}` 均为 `11dee869…`，tree 相等；`dev` push run `#559` / `47780843247` 全部必需 job success。任务分支远端保留，未删除。
+  - 初始化索引：`gh workflow run packages.yml --ref dev -f operation=refresh-update-index` → run `#560` / `47780888701` success（仅 refresh job；identity/checks/android/macos/codex/publish 跳过）。首次 `updates` commit `9efdb354a91113c4e92011b52e353e931eaccf5b`；`channels.json` stable `v0.6.0`、dev `v0.6.2-dev.551`；固定 Raw 200 且内容一致。
+  - 发布开发版：以结构化 JSON 派发 `channel=dev`、`base_version=0.6.2`、notes 1547 UTF-8 bytes → run `#561` / `47781069253`。attempt 1 在 `android` 的 `Android unit and lint checks` 失败：Maven Central/Google 对 Kotlin/Gradle 依赖返回 HTTP 429；同一代码的 PR #557 与 dev push #559 Android 均 success。按恢复约定 `gh run rerun 47781069253 --failed`；attempt 2 全部必需 job success，`publish` success；未新建版本/标签。
+  - 发布身份：`v0.6.2-dev.561`，draft false、prerelease true、未成为 latest（latest 仍 `v0.6.0`）；四项资产 `KaneoPilot-0.6.2-dev.561-android.apk`（8,557,692 B）、`KaneoPilot-0.6.2-dev.561-macos-arm64.dmg`（50,328,754 B）、`manifest.json`（1,402 B）、`SHA256SUMS`（290 B）。manifest：version/tag `0.6.2-dev.561`、source_sha `065ab6e…`、build_number 561、channel dev、base_version 0.6.2、branch dev；manifest SHA-256 `e0c3f1ab…`；SHA256SUMS 与资产一致。
+  - 索引前进：publish 后置 reconcile 成功；`updates` 新 commit `0bbeca18e5dc5f25572699fbffc1dc653fc37803`；`channels.json` stable `v0.6.0`、dev `v0.6.2-dev.561`，dev entry source_sha `065ab6e…`、build_number 561、manifest_sha256 `e0c3f1ab…`（与下载 manifest 精确字节一致）；固定 Raw 返回同一内容。
+  - A12 公网只读探针：使用 run #557 的 `software-update-fixture`（built SHA `6cf84f47…`，tree 与 `b39d34b` 相等；`b39d34b..065ab6e` 非 docs 差异为空），在 `/tmp/kp-u03-t5-a12/{stable,dev}` 运行 `--live-check`。stable：source=index、candidate `v0.6.0`（build 460、source `bc842adf…`）、api_requests=0；dev：source=index、candidate `v0.6.2-dev.561`（build 561、source `065ab6e…`）、api_requests=0；请求仅为 Raw 索引与固定版本 manifest（HTTP 200），未调用匿名 API，未下载/安装包。
+  - A11 补充：深色 1180×760/900×600 通过；浅色外观未验证（共享桌面不改全局外观；`-AppleInterfaceStyle Light` 未生效）。UI 实际夹具入口为 `macos-update-fixture-<run>` 内的 `software-update-ui-fixture.zip`（bundle `local.kaneopilot.software-update-ui-check`），不是 `macos-update-ui-<run>` 的生产 preview App；后续流程文档应按实际入口描述。
+  - 状态：**待体验**。T1–T5 已执行；功能、云端夹具、深色 UI、索引与公网探针通过；浅色外观待用户在本机确认。`main` 未包含本任务，正式发布路径尚未接入；未创建稳定标签。用户明确确认前不得写“已验收”。
+  - 收尾：任务 worktree 与本地任务分支仍保留（路径/分支见“当前运行资源”）；已核对无未提交改动且 `6ed4dbf` 已合入 `dev`，但当前环境安全分类器阻止自动 `git worktree remove` 与本地分支删除，需用户确认后清理。旧 Codex 交接 worktree 保留待用户确认；远端任务分支、`updates` 分支与开发版 Release 保留，未自动删除。
+  - 证据：本地 `/tmp/kp-u03-t4-r3-47777294313/ui-capture/`（UI 截图/state/actions）、`/tmp/kp-u03-t5-a12/`（live-check.json）、`/tmp/kp-u03-t5-release/`（manifest/SHA256SUMS）；远端 PR #45、run #560/#561、release `v0.6.2-dev.561`、updates commit `0bbeca18…`。
