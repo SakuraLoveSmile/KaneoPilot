@@ -5,9 +5,9 @@
 让 Mac 客户端在共享代理出口的 GitHub 匿名 API 额度耗尽时，仍能正常发现正式版和开发版。正常检查改读本仓库的静态更新索引；索引不可用时有限回退既有 API；两个入口都失败时说明原因、恢复时间与上次成功检查时间。下载、校验、安装确认和用户数据边界沿用现有流程。
 
 - 项目：`personal-kaneopilot`；任务：`KP-U03`；创建日期：2026-12-07（Asia/Taipei）。
-- 实施状态：**未开始**。本轮只调查和编写计划，未实现、未构建、未发布、未创建远端更新索引。
+- 实施状态：**实现中**。T1–T3 已在任务 worktree 实施并通过两轮独立复评/复验；T4 云端构建与原生核验待执行；T5 未开始。未发布、未创建远端更新索引。
 - 权威交接件：本文件。执行记录继续写在本文件末尾，不复制到其他平台维护另一套规则。
-- 已确认方向：用户同意采用“静态更新索引 + 错误分类与退避”，本轮要求制定可交给其他 Harness 的方案。接手者收到实施指令后执行本方案；本文件本身不代表已经执行过外部操作。
+- 已确认方向：用户同意采用“静态更新索引 + 错误分类与退避”，并要求在独立任务 worktree 实施。本文件最初是交接方案；现已按实施指令推进 T1–T3，外部发布与远端索引操作仍未执行。
 - 本轮覆盖：Mac 更新器、Packages 发布与索引恢复入口、对应文档和验证。Android 客户端保持原更新方式与正式版规则；索引保留两平台资产信息，方便以后独立接入。
 - 不增加服务端、域名、付费服务、客户端 Token、第三方依赖或 SQLite 迁移。不改变版本排序、通道默认值、自动下载偏好、安装确认、安装助手及安全退出规则。
 
@@ -16,7 +16,7 @@
 调查基线为 `dev` 的 `7c4b2d344e46e6306589e3e625d6750eb2fa764d`，已与当时远端核对。主检出 `main` 为 `0393fd865484f375ab859122ef91a284ea71a134`，尚不含完整开发版通道实现，**不能直接从该旧 main 实现本任务**。执行时重新核对远端 `dev`，从包含上述基线的最新 dev 建任务分支；若目标行为已变化，先修订受影响条目。
 
 - 调查主仓库：`/Users/sakurasep/Documents/Code/Project/Personal Project/KaneoPilot`，当时有多个其他任务的未跟踪文档和 `.archify/`，全部保留；`KP-QC01` 的其他工作树也不属于本任务。
-- 本交接件所在工作树：`/Users/sakurasep/.codex/worktrees/kp-u03-static-update-feed/KaneoPilot`；分支 `docs/20261207-kp-u03-static-update-feed`；基线为上述 dev，仅保存计划，未提交。位置遵循本轮 Harness 的上级工作树约束，是本轮例外，不修改项目对其他 Harness 的默认目录约定。
+- 计划原始交接工作树（历史）：`/Users/sakurasep/.codex/worktrees/kp-u03-static-update-feed/KaneoPilot`；分支 `docs/20261207-kp-u03-static-update-feed`；基线为上述 dev。该位置遵循此前 Harness 的上级工作树约束；计划现已转入项目约定 worktree 并提交，旧树不迁移、不自动删除。
 - 其他机器用其真实检出根作为 `<repo>`，所有源码路径均相对 `<repo>`。不要求复用本机绝对路径、Codex MCP、聊天记录、特定模型、技能安装目录或子智能体 API。
 - 开工前在实际执行目录运行 `git status --short`、`git branch --show-current`、`git rev-parse HEAD`、`git worktree list --porcelain`，再核对远端 dev。项目只读 snapshot 脚本存在时可用，但不是可移植前置条件。
 - 新工作树服从执行环境生效的上级约束；没有覆盖时遵守项目 AGENTS.md 的中央目录与分支命名。不要迁移已有工作树。可在本交接树继续实施，但应先记录新基线及文档归属，避免计划遗漏。
@@ -280,8 +280,8 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
 
 ### 执行记录（接手者追加）
 
-- 当前 T1–T5：均未开始；本轮只有前述只读调查与文档检查。
-- 当前运行资源：无本任务后台服务、端口或生产数据；文档交接工作树保留，因为唯一计划尚未提交、未合入，不能删除。接手实施或文档纳入约定目标后复查并清理。
+- 当前进度：T1–T3 已实施并完成两轮评审修复；T4 云端构建与原生核验待执行；T5 未开始。
+- 当前运行资源：无本任务后台服务、端口或生产数据。实现与计划均在任务 worktree/分支（`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`）；旧 Codex 交接 worktree 不再承载唯一计划，按既有 WIP 保全规则留待用户确认后清理，本任务不自动删除。
 - 后续每条记录填写：日期、代码 SHA/差异、环境/运行对象、实际命令或操作、结果与证据路径、未验证项。
 - 集成/发布记录填写：任务分支、PR、dev/main 各自包含关系、开发版标签与 run、索引 commit、GUI/公网结果、工作树清理核对结果。用户明确确认前不得填“已验收”。
 - 2026-12-07 T1+T2 实施（本阶段；worktree `/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`，基线 `origin/dev` `7c4b2d344e46e6306589e3e625d6750eb2fa764d`）：
