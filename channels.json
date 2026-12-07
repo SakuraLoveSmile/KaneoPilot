@@ -1,0 +1,75 @@
+{
+  "channels": {
+    "dev": {
+      "build_number": 551,
+      "manifest_sha256": "4a0d12e9e074cb05be3e7fe4e10e0f5f08c5d85c7ef3e52e740e24bbe8cb16f7",
+      "release": {
+        "assets": [
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-android.apk",
+            "name": "KaneoPilot-0.6.2-dev.551-android.apk",
+            "size": 8557692
+          },
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
+            "name": "KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
+            "size": 49447984
+          },
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/SHA256SUMS",
+            "name": "SHA256SUMS",
+            "size": 290
+          },
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/manifest.json",
+            "name": "manifest.json",
+            "size": 1402
+          }
+        ],
+        "body": "<!-- kaneopilot-ci:669082bf66ee59a6bafd8df2adbcf89bd2a89e82:551 -->\n\n手动规划与自动接收同时准备同一任务时，会复用已登记的分支。规划会话收到不匹配的工作区名时，可在待处理列表的规划问题中找到原因。解绑项目后，设置里的自动接收记录仍可显示接收时保存的项目名。\n\nChannel: dev\nBranch: dev\nCommit: 669082bf66ee59a6bafd8df2adbcf89bd2a89e82\nBuild: 551\nRun: https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47262069087\n\n\n开发版（预发布）：来自 dev 分支构建，仅供开发验证；不会成为 latest，App 内只有把更新通道切到「开发版」后才会提供。\n\nAndroid 8.0+：正式密钥签名 APK（与正式版同一证书和包名）。\n\nmacOS 14+（仅 Apple Silicon）：DMG 内置 Python 运行时，本地签名，未公证；执行任务仍需配置 Git、Plus 等现有环境。\n\n文件完整性见 SHA256SUMS；构建与签名身份见 manifest.json。",
+        "draft": false,
+        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.551",
+        "prerelease": true,
+        "tag_name": "v0.6.2-dev.551"
+      },
+      "source_sha": "669082bf66ee59a6bafd8df2adbcf89bd2a89e82"
+    },
+    "stable": {
+      "build_number": 460,
+      "manifest_sha256": "8859a0265a3d34ad8544052c5b892d34d563cb772f94f86e72e3cfb8ee43f866",
+      "release": {
+        "assets": [
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/KaneoPilot-0.6.0-android.apk",
+            "name": "KaneoPilot-0.6.0-android.apk",
+            "size": 8557684
+          },
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/KaneoPilot-0.6.0-macos-arm64.dmg",
+            "name": "KaneoPilot-0.6.0-macos-arm64.dmg",
+            "size": 45989243
+          },
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/SHA256SUMS",
+            "name": "SHA256SUMS",
+            "size": 274
+          },
+          {
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/manifest.json",
+            "name": "manifest.json",
+            "size": 1288
+          }
+        ],
+        "body": "<!-- kaneopilot-ci:bc842adf5f28b3e7704dd54a2cfd06bcc96d503d:460 -->\n\nKaneoPilot 0.6.0 · macOS 工作台全面更新\n\n- 启动进入总览，点击任务默认显示看板，可切换列表并保留筛选。\n- 任务详情重新整理概览、计划、执行、评审和记录，突出当前进展与可操作事项。\n- 新增发布页，集中查看版本、产物、PR 状态与 GitHub Actions 检查。\n- 完整会话统一摘要、原文和状态，支持搜索定位、工具输入输出及单条全文阅读。\n- 设置中的运行端、项目、连接和高级页面，以及规划、批量处理、受阻决策、补证和工作树迁移窗口，采用统一的原生布局。\n- 执行状态核验与重新校验结果区分现场信息、材料核验和 PR 合并条件。\n\n- 将完整新版 UI 合入正式主线，修复后续测试包缺少 UI 更新造成的界面回退。\n- 包含评审 JSON 协议、最终消息错误处理和发布更新日志摘要修复。\n- 0.5.x 正式版和测试版用户可通过软件更新升级到 0.6.0。本版没有新增数据库 schema 迁移。\n- macOS 用户从「设置 → 高级 → 软件更新」检查并确认安装。安装包同样提供 Android 正式密钥签名 APK。\n\n此前 test.451 的 1 MiB 全文压力探针测到约 577 毫秒的主线程延迟，超过该探针的 250 毫秒目标。当前保留该项长文本性能问题，相关 UI 源码与 test.451 一致。\n-----BEGIN PGP SIGNATURE-----\n\niQJPBAABCAA5FiEEl5trz1KqxdK/akMa6tZR6z862YkFAmsGlEcbFIAAAAAABAAO\nbWFudTIsMi41KzEuMTIsMCwzAAoJEOrWUes/OtmJ1RkP/0zMdd1/56E05U2RJhO8\nZy53oaoVFYdrUzREdwDSlXVwRo9hN1ljvZWCSfsZmOMcll4b6pxi83sEm5Al+DAp\nCMPac2C0fJ98q89spGdz59IfbvpmJHwzu0gYBBktpw6BD9J73z1L2fQYn5eB5vam\nTfZFXzWNQURYRTEV7S+3syHDdM8p60GHd0DuYhCRjs2bH/+xzRIuXz0yWRv1VvRp\n6YrYZGOMzXhqWXNlNPSVzDgM0S1V8fADuuSEbNidcu4pcCknVj5E9bCH2tTJLY/o\nE3iQBLD5kUFZIva7fP9VAjcway/+HB1BdxG2k6K4342Nw+hMtaf41WVFXDxOvQLD\nH87FXXuAQqDcEnhYP6AfNI+muG9/DZd3kNFngV4hrACGku0MpmKDJdVs/WZHdG6I\n9ZVyBagY8N/XhxVCsthDdY3HnXd5zK04LoNQCn1w9Kl/qeWFTCAnX5VnP212UuqH\nVT/UiHYpRtgURiFXEKybGXTUI4UGrq7Z65eUH3YjFzYUYRVduEAeI09hBa8R/OEt\nqZkM9S9BrC6z23ck7JGrik9Rbp5fE3kaa/a8Pou564wfR3PuLuwcbff6X/zFTxRb\npDKCTTpl/XSrzfXccMYwWgxvpTQIfi2zf+XjmPm1J9ZmaoIZyKH6NyaUUVzf1a+G\nQlf0ZLkALM7tUfTem9SZD0pD\n=LagT\n-----END PGP SIGNATURE-----\n\nAndroid 8.0+：固定密钥签名 APK。\n\nmacOS 14+（仅 Apple Silicon）：DMG 内置 Python 运行时，本地签名，未公证；执行任务仍需配置 Git、Plus 等现有环境。\n\n文件完整性见 SHA256SUMS；构建与签名身份见 manifest.json。",
+        "draft": false,
+        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.0",
+        "prerelease": false,
+        "tag_name": "v0.6.0"
+      },
+      "source_sha": "bc842adf5f28b3e7704dd54a2cfd06bcc96d503d"
+    }
+  },
+  "generated_at": "2026-12-07T08:30:15Z",
+  "repository": "SakuraLoveSmile/KaneoPilot",
+  "schema_version": 1
+}
