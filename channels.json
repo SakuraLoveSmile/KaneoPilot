@@ -1,38 +1,38 @@
 {
   "channels": {
     "dev": {
-      "build_number": 551,
-      "manifest_sha256": "4a0d12e9e074cb05be3e7fe4e10e0f5f08c5d85c7ef3e52e740e24bbe8cb16f7",
+      "build_number": 561,
+      "manifest_sha256": "e0c3f1ab6f3aefb2b7f006ffed51522e4ba35e250108550f69d939555a451ca7",
       "release": {
         "assets": [
           {
-            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-android.apk",
-            "name": "KaneoPilot-0.6.2-dev.551-android.apk",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.561/KaneoPilot-0.6.2-dev.561-android.apk",
+            "name": "KaneoPilot-0.6.2-dev.561-android.apk",
             "size": 8557692
           },
           {
-            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
-            "name": "KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
-            "size": 49447984
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.561/KaneoPilot-0.6.2-dev.561-macos-arm64.dmg",
+            "name": "KaneoPilot-0.6.2-dev.561-macos-arm64.dmg",
+            "size": 50328754
           },
           {
-            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/SHA256SUMS",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.561/SHA256SUMS",
             "name": "SHA256SUMS",
             "size": 290
           },
           {
-            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/manifest.json",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.561/manifest.json",
             "name": "manifest.json",
             "size": 1402
           }
         ],
-        "body": "<!-- kaneopilot-ci:669082bf66ee59a6bafd8df2adbcf89bd2a89e82:551 -->\n\n手动规划与自动接收同时准备同一任务时，会复用已登记的分支。规划会话收到不匹配的工作区名时，可在待处理列表的规划问题中找到原因。解绑项目后，设置里的自动接收记录仍可显示接收时保存的项目名。\n\nChannel: dev\nBranch: dev\nCommit: 669082bf66ee59a6bafd8df2adbcf89bd2a89e82\nBuild: 551\nRun: https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47262069087\n\n\n开发版（预发布）：来自 dev 分支构建，仅供开发验证；不会成为 latest，App 内只有把更新通道切到「开发版」后才会提供。\n\nAndroid 8.0+：正式密钥签名 APK（与正式版同一证书和包名）。\n\nmacOS 14+（仅 Apple Silicon）：DMG 内置 Python 运行时，本地签名，未公证；执行任务仍需配置 Git、Plus 等现有环境。\n\n文件完整性见 SHA256SUMS；构建与签名身份见 manifest.json。",
+        "body": "<!-- kaneopilot-ci:065ab6e73dea391adeced6ba214caa00061bc314:561 -->\n\nKP-U03 开发版：软件更新静态索引与限流恢复\n\n本次开发版让 Mac 客户端在共享代理出口的 GitHub 匿名 API 额度耗尽时，仍能发现正式版与开发版更新。\n\n用户可见变化：\n- 正常检查优先读取本仓库 updates 分支的静态索引，不再消耗匿名 GitHub API；索引暂不可用时才受限回退原 API（正式版最多 1 次、开发版最多 2 次）。\n- 检查失败会区分「GitHub 请求额度已用完」「临时限流」「更新来源拒绝访问」「来源暂不可用」，在有效时显示恢复时间与上次成功检查时间。\n- 手动检查新增 60 秒冷却；失败后 15 分钟自动重试，成功后恢复 6 小时周期。已有候选、已校验安装包和最近成功时间在失败时保留；安装确认、包校验与安装助手流程不变。\n\n旧版过渡（0.6.2-dev.551 及更老）：\n- 这些版本不认识静态索引。若 GitHub API 额度已耗尽，请在浏览器打开本 Release 的固定标签页，下载并手动安装本次开发版；或等 API 额度恢复后在 App 内正常升级。不能保证旧客户端无需升级即可自动恢复。\n\n范围与恢复：\n- 仅 dev 开发版通道接收；不会进入 latest；Android 仍只跟随正式版并忽略 -dev.N。开发版可能升级数据库，无法在 App 内降级；请保留安装助手生成的旧版本备份。\n- 发布/索引异常时，先保留本 Release，再用受信 dev/main 的 refresh-update-index 重新生成索引，不移动标签或覆盖资产。\n\nChannel: dev\nBranch: dev\nCommit: 065ab6e73dea391adeced6ba214caa00061bc314\nBuild: 561\nRun: https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47781069253\n\n\n开发版（预发布）：来自 dev 分支构建，仅供开发验证；不会成为 latest，App 内只有把更新通道切到「开发版」后才会提供。\n\nAndroid 8.0+：正式密钥签名 APK（与正式版同一证书和包名）。\n\nmacOS 14+（仅 Apple Silicon）：DMG 内置 Python 运行时，本地签名，未公证；执行任务仍需配置 Git、Plus 等现有环境。\n\n文件完整性见 SHA256SUMS；构建与签名身份见 manifest.json。",
         "draft": false,
-        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.551",
+        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.561",
         "prerelease": true,
-        "tag_name": "v0.6.2-dev.551"
+        "tag_name": "v0.6.2-dev.561"
       },
-      "source_sha": "669082bf66ee59a6bafd8df2adbcf89bd2a89e82"
+      "source_sha": "065ab6e73dea391adeced6ba214caa00061bc314"
     },
     "stable": {
       "build_number": 460,
@@ -69,7 +69,7 @@
       "source_sha": "bc842adf5f28b3e7704dd54a2cfd06bcc96d503d"
     }
   },
-  "generated_at": "2026-12-07T08:30:15Z",
+  "generated_at": "2026-12-07T09:07:17Z",
   "repository": "SakuraLoveSmile/KaneoPilot",
   "schema_version": 1
 }
