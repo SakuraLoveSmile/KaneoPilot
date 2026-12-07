@@ -5,7 +5,7 @@
 让 Mac 客户端在共享代理出口的 GitHub 匿名 API 额度耗尽时，仍能正常发现正式版和开发版。正常检查改读本仓库的静态更新索引；索引不可用时有限回退既有 API；两个入口都失败时说明原因、恢复时间与上次成功检查时间。下载、校验、安装确认和用户数据边界沿用现有流程。
 
 - 项目：`personal-kaneopilot`；任务：`KP-U03`；创建日期：2026-12-07（Asia/Taipei）。
-- 实施状态：**实现中**。T1–T3 已在任务 worktree 实施并通过两轮独立复评/复验；T4 云端构建与原生核验待执行；T5 未开始。未发布、未创建远端更新索引。
+- 实施状态：**实现中（T4 未通过）**。T1–T3 已在任务 worktree 实施并通过两轮独立复评/复验；T4 云端默认 preview 已执行，`macos-fixtures` 的 A9 断言失败，A11 未执行；T5 未开始。未发布、未创建远端更新索引。
 - 权威交接件：本文件。执行记录继续写在本文件末尾，不复制到其他平台维护另一套规则。
 - 已确认方向：用户同意采用“静态更新索引 + 错误分类与退避”，并要求在独立任务 worktree 实施。本文件最初是交接方案；现已按实施指令推进 T1–T3，外部发布与远端索引操作仍未执行。
 - 本轮覆盖：Mac 更新器、Packages 发布与索引恢复入口、对应文档和验证。Android 客户端保持原更新方式与正式版规则；索引保留两平台资产信息，方便以后独立接入。
@@ -280,7 +280,7 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
 
 ### 执行记录（接手者追加）
 
-- 当前进度：T1–T3 已实施并完成两轮评审修复；T4 云端构建与原生核验待执行；T5 未开始。
+- 当前进度：T1–T3 已实施并完成两轮评审修复；T4 云端默认 preview 已执行但未通过（run 47770472419，`macos-fixtures` A9 断言失败），A11 未执行；T5 未开始。
 - 当前运行资源：无本任务后台服务、端口或生产数据。实现与计划均在任务 worktree/分支（`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`）；旧 Codex 交接 worktree 不再承载唯一计划，按既有 WIP 保全规则留待用户确认后清理，本任务不自动删除。
 - 后续每条记录填写：日期、代码 SHA/差异、环境/运行对象、实际命令或操作、结果与证据路径、未验证项。
 - 集成/发布记录填写：任务分支、PR、dev/main 各自包含关系、开发版标签与 run、索引 commit、GUI/公网结果、工作树清理核对结果。用户明确确认前不得填“已验收”。
@@ -312,3 +312,11 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
   - 实际命令与结果：`python3 -m unittest discover -s scripts/tests -v` → 297 个通过；`python3 -m unittest discover -s scripts/tests -p 'test_update_feed.py'` → 44 个通过；`python3 -m py_compile scripts/update_feed.py` → 通过；`bash -n macos/tests/run-software-update-fixtures.sh` → 通过；`git diff --check` → 通过。
   - 未验证：Swift 未编译；transport 的 URLProtocol 会话/重定向、真实 TLS 证书、真实 4 KiB 头过滤行为、A6–A10 全部 Swift 断言与 UI 五场景待云端 T4；真实网络未请求。
   - 提交：复评修复为 `ad3b008`；本记录随后单独提交。
+
+- 2026-12-07 T4 云端默认 preview（worktree `/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`；分支 `feat/20261207-kp-u03-static-update-feed`；PR [#45](https://github.com/SakuraLoveSmile/KaneoPilot/pull/45) draft→dev；head `070ec22c933b320abe9ed4b499df12c326c26594`；run `47770472419` / `#552` / `pull_request` / https://github.com/SakuraLoveSmile/KaneoPilot/actions/runs/47770472419）：
+  - 预检与推送：本地 `git status --short` 为空；`python3 -m unittest discover -s scripts/tests -v` 297 通过；`git push origin feat/20261207-kp-u03-static-update-feed` 成功，`git ls-remote` 远端 SHA 与本地 HEAD 一致；PR #45 为 draft、base `dev`；`refs/heads/updates` 不存在，未触碰。
+  - Packages 默认 preview：`route`/`identity`/`checks`（10 个矩阵 job）/`android`/`macos-package`/`macos-fixtures (b)`/`codex-platforms` 均 success；`macos-fixtures (a, ...)` failure；`publish`、`refresh-update-index`、`macos-session-fulltext-probe` skipped；run overall failure。
+  - 失败：`macos-fixtures (a)` 的 `Affected desktop fixtures` 步骤中 `run-software-update-fixtures` 报 `FAIL: 403 with Retry-After is a secondary limit`。断言在 `macos/tests/software_update_main.swift:2291-2294`，期望 `moment + 35`；生产 `SoftwareUpdate.swift:1251-1252` 对恢复时间施加 60 秒下限（`docs/build-release.md:268` 规定持久化等待至少 60 秒），实际为 `moment + 60`。A6–A8 在此之前未触发失败；A9 该断言后 fixture 立即退出，A10 及后续未执行。该失败属于测试期望与 60 秒下限契约不一致；本阶段按授权未改代码。
+  - artifact/证据：`macos-check-reports-552-fixtures-a`（7,347 B）已下载到 `/tmp/kp-u03-t4-47770472419/reports-a`；`macos-update-fixture-552` 不存在（上传条件为 fixture step success）；`macos-update-ui-552` 存在（35,003,746 B）但按“必需 job 失败停止后续 UI 核验”未下载/启动；`macos-arm64-local-signed-552` 39,174,991 B 存在。未核对 fixture sidecar、A6–A10 完整运行或 UI archive hash，因为夹具产物缺失且 UI 核验已停止。
+  - A11：未执行（五个 UI 场景、900×600/1180×760、浅深色均无实测）；A12/T5 未执行；未运行 `--live-check`，未创建/更新 updates 分支或 Release，未下载/安装更新包。
+  - T4 结论：**未通过**，阻塞在 `run-software-update-fixtures` 的 A9 断言；需后续修复测试期望或明确契约后重跑 Packages。不得写“已验收”。
