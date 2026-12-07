@@ -8,6 +8,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      operation:
+        description: 'build: compile/package/release; refresh-update-index: revalidate published releases and rewrite the static update index (dev or main only)'
+        type: choice
+        options: [build, refresh-update-index]
+        default: build
       channel:
         description: 'preview builds only artifacts; dev publishes a pre-release for the in-app dev channel'
         type: choice
@@ -38,7 +43,52 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  route:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      operation: ${{ steps.route.outputs.operation }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'refresh-update-index' }}
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Route the requested operation
+        id: route
+        shell: bash
+        # Read-only: the cached inputs are validated before identity, compilers or publishing can start.
+        # A refresh never runs release_bundle identity, so it can never be mistaken for a preview build.
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          CHANNEL: ${{ inputs.channel }}
+          BASE_VERSION: ${{ inputs.base_version }}
+          NOTES: ${{ inputs.notes }}
+          PROBE: ${{ inputs.probe_session_fulltext }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1" >&2; exit 1; }
+          operation="${OPERATION:-build}"
+          case "$operation" in
+            build) ;;
+            refresh-update-index)
+              [ "$EVENT" = workflow_dispatch ] || fail 'refresh-update-index 只允许 workflow_dispatch'
+              { [ "$REF" = refs/heads/dev ] || [ "$REF" = refs/heads/main ]; } || fail 'refresh-update-index 只允许在 dev 或 main 上运行'
+              [ "${CHANNEL:-preview}" = preview ] || fail 'refresh-update-index 要求 channel=preview'
+              [ -z "${BASE_VERSION:-}" ] || fail 'refresh-update-index 要求 base_version 为空'
+              [ -z "${NOTES:-}" ] || fail 'refresh-update-index 要求 notes 为空'
+              [ "${PROBE:-false}" = false ] || fail 'refresh-update-index 要求会话探针关闭'
+              [ -f scripts/update_feed.py ] || fail '所选分支尚未包含 scripts/update_feed.py（KP-U03 未合入）'
+              ;;
+            *) fail "未知 operation: $operation" ;;
+          esac
+          echo "operation=$operation" >> "$GITHUB_OUTPUT"
+
   identity:
+    needs: route
+    if: ${{ needs.route.outputs.operation == 'build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -527,3 +577,38 @@ jobs:
           RELEASE_BRANCH: ${{ github.ref_name }}
           RELEASE_NOTES: ${{ inputs.notes }}
         run: python3 scripts/release_bundle.py publish --directory release --tag "$RELEASE_TAG" --channel "$RELEASE_CHANNEL" --branch "$RELEASE_BRANCH" --source-sha "$SOURCE_SHA" --build-number "$GITHUB_RUN_NUMBER"
+      - name: Refresh the static update index
+        shell: bash
+        # The Release is already public: a failure here is visible but must never rewrite it.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          if ! python3 scripts/update_feed.py reconcile; then
+            echo "Release 已公开，索引未刷新。恢复：在受信 dev/main 运行 gh workflow run packages.yml --ref dev -f operation=refresh-update-index" >&2
+            exit 1
+          fi
+
+  refresh-update-index:
+    if: ${{ needs.route.outputs.operation == 'refresh-update-index' }}
+    needs: route
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: kaneopilot-stable-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Revalidate published releases and refresh the static update index
+        shell: bash
+        # Reuses the already-public Release and its assets; installs and executes no package.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/update_feed.py reconcile

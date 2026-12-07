@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "repository": "SakuraLoveSmile/KaneoPilot",
+  "generated_at": "2026-12-07T02:30:00Z",
+  "channels": {
+    "stable": {
+      "source_sha": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+      "build_number": 500,
+      "manifest_sha256": "2dde482446a54d5fe42a5b6aed9e2ea8d7c31f43b7080465367afb1a94a31274",
+      "release": {
+        "tag_name": "v0.6.0",
+        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.0",
+        "draft": false,
+        "prerelease": false,
+        "body": "0.6.0 正式版：修复设置页在窄窗口下的换行与对齐问题；更新助手在替换 App 前增加内置运行时自检；补充发布说明与安装包校验提示。升级前请先退出正在运行的任务并确认没有进行中的安装。",
+        "assets": [
+          {
+            "name": "KaneoPilot-0.6.0-android.apk",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/KaneoPilot-0.6.0-android.apk",
+            "size": 18735104
+          },
+          {
+            "name": "KaneoPilot-0.6.0-macos-arm64.dmg",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/KaneoPilot-0.6.0-macos-arm64.dmg",
+            "size": 47185920
+          },
+          {
+            "name": "SHA256SUMS",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/SHA256SUMS",
+            "size": 274
+          },
+          {
+            "name": "manifest.json",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.0/manifest.json",
+            "size": 1289
+          }
+        ]
+      }
+    },
+    "dev": {
+      "source_sha": "669082bf66ee59a6bafd8df2adbcf89bd2a89e82",
+      "build_number": 551,
+      "manifest_sha256": "841afd3678688463f42e4b1d804bf49d6384f87c301fad050671ff464cecb4fe",
+      "release": {
+        "tag_name": "v0.6.2-dev.551",
+        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.551",
+        "draft": false,
+        "prerelease": true,
+        "body": "开发版 0.6.2-dev.551：接入软件更新静态索引，GitHub 匿名 API 额度耗尽时仍可检查更新；检查失败时保留上次成功结果并显示可恢复时间。本版本仅「开发版」通道接收，Android 目前不读索引。",
+        "assets": [
+          {
+            "name": "KaneoPilot-0.6.2-dev.551-android.apk",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-android.apk",
+            "size": 18742016
+          },
+          {
+            "name": "KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
+            "size": 47251712
+          },
+          {
+            "name": "SHA256SUMS",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/SHA256SUMS",
+            "size": 290
+          },
+          {
+            "name": "manifest.json",
+            "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/manifest.json",
+            "size": 1403
+          }
+        ]
+      }
+    }
+  },
+  "_fixture": {
+    "purpose": "KP-U03 共享测试夹具，不是生产索引。Python 测试与 macOS 夹具读取同一文件；test_manifests[].text 是 manifest.json 的精确 UTF-8 字节，对应同标签 entry 的 manifest_sha256；Swift 夹具可用 text.data(using: .utf8) 复算摘要。无效变体由各测试自行构造。",
+    "test_manifests": [
+      {
+        "tag_name": "v0.6.0",
+        "text": "{\n  \"artifacts\": [\n    {\n      \"architectures\": [\n        \"any\"\n      ],\n      \"build_number\": 500,\n      \"name\": \"KaneoPilot-0.6.0-android.apk\",\n      \"platform\": \"android\",\n      \"sha256\": \"e65144aa32575c71191a517ffdd30d0c8b424b2077d1024a31c90998d1608219\",\n      \"signature_sha256\": \"640901179590f3cf6fe892a46917efdc1f98aa80c1f2ae957eb97cb5ed3f93f3\",\n      \"signature_type\": \"certificate-sha256\",\n      \"size\": 18735104,\n      \"source_sha\": \"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0\",\n      \"version\": \"0.6.0\"\n    },\n    {\n      \"architectures\": [\n        \"arm64\"\n      ],\n      \"build_number\": 500,\n      \"name\": \"KaneoPilot-0.6.0-macos-arm64.dmg\",\n      \"platform\": \"macos\",\n      \"sha256\": \"47fc8e986819702273ac55db32e37cbdf82afc34b1fdbb457e0aca40785baad9\",\n      \"signature_sha256\": \"bbcc7bb9b4f256dd0e8198915b56f29721ce94ba503aa842c7a8e4f8867323ff\",\n      \"signature_type\": \"codedirectory-sha256\",\n      \"size\": 47185920,\n      \"source_sha\": \"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0\",\n      \"version\": \"0.6.0\"\n    }\n  ],\n  \"build_number\": 500,\n  \"macos_requirements\": \"macOS 14+, Apple Silicon only; bundled Python runtime; Git/Plus as configured; ad-hoc signed, not notarized\",\n  \"source_sha\": \"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0\",\n  \"tag\": \"v0.6.0\",\n  \"version\": \"0.6.0\"\n}\n"
+      },
+      {
+        "tag_name": "v0.6.2-dev.551",
+        "text": "{\n  \"artifacts\": [\n    {\n      \"architectures\": [\n        \"any\"\n      ],\n      \"build_number\": 551,\n      \"name\": \"KaneoPilot-0.6.2-dev.551-android.apk\",\n      \"platform\": \"android\",\n      \"sha256\": \"3d8cd1b96c909c985a4f09bf86991cd45e712063a70792ad41da0d7234557ead\",\n      \"signature_sha256\": \"ef2947c237aaf2fd0bc10f19b5c0be37b304c19b052038d2002d58bdfe5f7a6f\",\n      \"signature_type\": \"certificate-sha256\",\n      \"size\": 18742016,\n      \"source_sha\": \"669082bf66ee59a6bafd8df2adbcf89bd2a89e82\",\n      \"version\": \"0.6.2-dev.551\"\n    },\n    {\n      \"architectures\": [\n        \"arm64\"\n      ],\n      \"build_number\": 551,\n      \"name\": \"KaneoPilot-0.6.2-dev.551-macos-arm64.dmg\",\n      \"platform\": \"macos\",\n      \"sha256\": \"1fcfbdb4bb7f788fc9229fce353a8990b4dc1ed80aa77054aa25b6d8e6a795ff\",\n      \"signature_sha256\": \"336dcae038a98384a28a753a9df71ae05972fd36b5b28be340be95ceda0a5b56\",\n      \"signature_type\": \"codedirectory-sha256\",\n      \"size\": 47251712,\n      \"source_sha\": \"669082bf66ee59a6bafd8df2adbcf89bd2a89e82\",\n      \"version\": \"0.6.2-dev.551\"\n    }\n  ],\n  \"base_version\": \"0.6.2\",\n  \"branch\": \"dev\",\n  \"build_number\": 551,\n  \"channel\": \"dev\",\n  \"macos_requirements\": \"macOS 14+, Apple Silicon only; bundled Python runtime; Git/Plus as configured; ad-hoc signed, not notarized\",\n  \"source_sha\": \"669082bf66ee59a6bafd8df2adbcf89bd2a89e82\",\n  \"tag\": \"v0.6.2-dev.551\",\n  \"version\": \"0.6.2-dev.551\"\n}\n"
+      }
+    ],
+    "test_sha256sums": [
+      {
+        "tag_name": "v0.6.0",
+        "text": "e65144aa32575c71191a517ffdd30d0c8b424b2077d1024a31c90998d1608219  KaneoPilot-0.6.0-android.apk\n47fc8e986819702273ac55db32e37cbdf82afc34b1fdbb457e0aca40785baad9  KaneoPilot-0.6.0-macos-arm64.dmg\n2dde482446a54d5fe42a5b6aed9e2ea8d7c31f43b7080465367afb1a94a31274  manifest.json\n"
+      },
+      {
+        "tag_name": "v0.6.2-dev.551",
+        "text": "3d8cd1b96c909c985a4f09bf86991cd45e712063a70792ad41da0d7234557ead  KaneoPilot-0.6.2-dev.551-android.apk\n1fcfbdb4bb7f788fc9229fce353a8990b4dc1ed80aa77054aa25b6d8e6a795ff  KaneoPilot-0.6.2-dev.551-macos-arm64.dmg\n841afd3678688463f42e4b1d804bf49d6384f87c301fad050671ff464cecb4fe  manifest.json\n"
+      }
+    ]
+  }
+}
