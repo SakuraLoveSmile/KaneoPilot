@@ -18,8 +18,8 @@ struct SoftwareUpdateSection: View {
 
     private var frequencyText: String {
         switch channelBinding.wrappedValue {
-        case .stable: return "App 运行期间每 6 小时检查 GitHub 正式版；下载校验完成后，由你确认安装。"
-        case .dev: return "App 运行期间每 6 小时检查 GitHub 正式版和开发版；下载校验完成后，由你确认安装。"
+        case .stable: return "App 运行期间每 6 小时检查；失败后 15 分钟重试；优先读取静态更新索引，正式版通道只接收正式版。"
+        case .dev: return "App 运行期间每 6 小时检查；失败后 15 分钟重试；优先读取静态更新索引，开发版通道接收正式版和开发版。"
         }
     }
 
@@ -65,6 +65,21 @@ struct SoftwareUpdateSection: View {
             }
             if let error = updater.errorMessage {
                 Text(error).font(.kpSmall).foregroundStyle(.red).textSelection(.enabled)
+            }
+            ForEach(updater.checkDiagnostics, id: \.self) { diagnostic in
+                Text(diagnostic).font(.kpSmall).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if let next = updater.manualCheckAvailableAt {
+                Text("下一次可检查：\(next.formatted(date: .omitted, time: .shortened))")
+                    .font(.kpSmall).foregroundStyle(.secondary)
+            }
+            if let api = updater.apiResumesAt {
+                Text("GitHub API 冷却中，预计 \(api.formatted(date: .omitted, time: .shortened)) 后恢复；仍可检查静态索引。")
+                    .font(.kpSmall).foregroundStyle(.secondary)
+            }
+            if let retry = updater.automaticRetryAt {
+                Text("预计 \(retry.formatted(date: .omitted, time: .shortened)) 自动重试")
+                    .font(.kpSmall).foregroundStyle(.secondary)
             }
             if let result = updater.installationResult {
                 Text(result).font(.kpSmall).foregroundStyle(.secondary).textSelection(.enabled)
@@ -146,7 +161,7 @@ struct SoftwareUpdateSection: View {
     private var updateActions: some View {
         HStack(spacing: Spacing.s) {
             Button("检查更新") { Task { await updater.check() } }
-                .disabled(!updater.allowsNetwork || updater.isBusy)
+                .disabled(!updater.canCheck)
             if updater.canDownload {
                 Button(updater.errorMessage == nil ? "下载更新" : "重新下载") { Task { await updater.download() } }
             }

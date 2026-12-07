@@ -10,6 +10,21 @@ private enum UpdateUIScenario: String {
     case devCandidate = "dev-candidate"
     /// The App is a test build; turning the switch on offers the next test build.
     case installedTest = "installed-test"
+    /// KP-U03 failure and recovery states; all use fixed local failures, never the network.
+    case checkRateLimit = "check-rate-limit"
+    case checkAccessDenied = "check-access-denied"
+    case checkNetworkFailure = "check-network-failure"
+    case checkStaleResult = "check-stale-result"
+    case checkRecovery = "check-recovery"
+}
+
+/// The fixture's logical clock, shared by the manager and the injected failures.
+private final class UpdateUIClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    init(_ start: Date = Date()) { current = start }
+    var now: Date { lock.lock(); defer { lock.unlock() }; return current }
+    func advance(_ seconds: TimeInterval) { lock.lock(); current = current.addingTimeInterval(seconds); lock.unlock() }
 }
 
 private final class UpdateUIEventLog: @unchecked Sendable {
@@ -67,18 +82,59 @@ private func updateUIRelease(version: String = "0.2.0", build: Int = 10) -> Soft
 private actor UpdateUIService: SoftwareUpdateServing {
     let scenario: UpdateUIScenario
     let log: UpdateUIEventLog
+    let clock: UpdateUIClock
     private var downloads = 0
+    private var checks = 0
 
-    init(scenario: UpdateUIScenario, log: UpdateUIEventLog) { self.scenario = scenario; self.log = log }
+    init(scenario: UpdateUIScenario, log: UpdateUIEventLog, clock: UpdateUIClock) {
+        self.scenario = scenario; self.log = log; self.clock = clock
+    }
 
-    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease {
-        log.record("latest_requested", ["network_used": false, "channel": channel.rawValue])
+    private func failure(_ kind: SoftwareUpdateCheckFailure.Kind, status: Int?) -> SoftwareUpdateCheckFailure {
+        let notBefore = kind == .rateLimited ? clock.now.addingTimeInterval(900) : nil
+        let detail: String
+        switch kind {
+        case .rateLimited: detail = "GitHub API 请求额度已用完"
+        case .accessDenied: detail = "更新来源拒绝访问（HTTP 403）"
+        default: detail = "更新来源暂不可用"
+        }
+        return SoftwareUpdateCheckFailure(
+            primary: .init(source: .api, kind: kind, status: status, notBefore: notBefore,
+                           detail: detail, allowsFallback: true),
+            fallback: nil, apiNotBefore: notBefore, skippedFallback: false)
+    }
+
+    func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+        log.record("latest_requested", ["network_used": false, "channel": request.channel.rawValue])
         try await Task.sleep(nanoseconds: 250_000_000)
-        guard channel.followsPrereleases else { return updateUIRelease() }
+        let attempt = checks
+        checks += 1
         switch scenario {
-        case .devCandidate: return updateUIRelease(version: "0.2.1-dev.70", build: 70)
-        case .installedTest: return updateUIRelease(version: "0.2.1-dev.71", build: 71)
-        case .ready, .downloadFailure, .downloading: return updateUIRelease()
+        case .checkRateLimit:
+            throw failure(.rateLimited, status: 403)
+        case .checkAccessDenied:
+            throw failure(.accessDenied, status: 403)
+        case .checkNetworkFailure:
+            throw failure(.unavailable, status: nil)
+        case .checkStaleResult:
+            if attempt == 0 { return SoftwareUpdateCheckResult(candidate: updateUIRelease(), source: .index) }
+            throw failure(.unavailable, status: nil)
+        case .checkRecovery:
+            if attempt == 0 { throw failure(.unavailable, status: nil) }
+            return SoftwareUpdateCheckResult(candidate: updateUIRelease(), source: .index)
+        default:
+            break
+        }
+        guard request.channel.followsPrereleases else {
+            return SoftwareUpdateCheckResult(candidate: updateUIRelease(), source: .index)
+        }
+        switch scenario {
+        case .devCandidate:
+            return SoftwareUpdateCheckResult(candidate: updateUIRelease(version: "0.2.1-dev.70", build: 70), source: .index)
+        case .installedTest:
+            return SoftwareUpdateCheckResult(candidate: updateUIRelease(version: "0.2.1-dev.71", build: 71), source: .index)
+        default:
+            return SoftwareUpdateCheckResult(candidate: updateUIRelease(), source: .index)
         }
     }
 
@@ -169,6 +225,7 @@ private final class UpdateUIController: ObservableObject {
     private let log: UpdateUIEventLog
     private let installer: UpdateUIInstaller
     private let termination: UpdateUITerminationBridge
+    private let clock: UpdateUIClock
     private var stateObservation: AnyCancellable?
     private var bootstrapped = false
 
@@ -180,7 +237,7 @@ private final class UpdateUIController: ObservableObject {
         }
         let scenarioText = argument("--scenario") ?? ProcessInfo.processInfo.environment["KANPILOT_UPDATE_UI_SCENARIO"] ?? "ready"
         guard let scenario = UpdateUIScenario(rawValue: scenarioText) else {
-            throw SoftwareUpdateError.invalid("场景必须为 ready、download-failure、downloading、test-candidate 或 installed-test")
+            throw SoftwareUpdateError.invalid("场景必须为 ready、download-failure、downloading、dev-candidate、installed-test、check-rate-limit、check-access-denied、check-network-failure、check-stale-result 或 check-recovery")
         }
         let fixtureRoot: URL
         if let explicit = argument("--fixture-root") {
@@ -200,17 +257,22 @@ private final class UpdateUIController: ObservableObject {
         self.installer = installer
         let termination = UpdateUITerminationBridge(log: log)
         self.termination = termination
+        let clock = UpdateUIClock()
+        self.clock = clock
         // The test-candidate scenario starts on the test channel; every other scenario keeps that default too.
         defaults.set(scenario == .devCandidate ? SoftwareUpdateChannel.dev.rawValue
                                                 : SoftwareUpdateChannel.stable.rawValue,
                      forKey: "softwareUpdate.channel")
         let installedTest = scenario == .installedTest
-        updater = SoftwareUpdateManager(service: UpdateUIService(scenario: scenario, log: log), installer: installer,
-            defaults: defaults, currentVersion: installedTest ? "0.2.1-dev.70" : "0.1.0",
+        // check-stale-result / check-recovery use the ordinary 0.1.0 installed build so the 0.2.0
+        // fixture candidate and its verified package are retained across the failure.
+        updater = SoftwareUpdateManager(service: UpdateUIService(scenario: scenario, log: log, clock: clock),
+            installer: installer, defaults: defaults,
+            currentVersion: installedTest ? "0.2.1-dev.70" : "0.1.0",
             currentBuild: installedTest ? "70" : "1",
             targetURL: fixtureRoot.appendingPathComponent("uninstalled/KaneoPilot.app"),
             cacheURL: fixtureRoot.appendingPathComponent("cache"), allowsNetwork: true,
-            requestTermination: { termination.intercept() })
+            now: { clock.now }, requestTermination: { termination.intercept() })
         termination.updater = updater
         log.record("fixture_started", ["scenario": scenario.rawValue, "fixture_root": fixtureRoot.path,
             "bundle_id": Bundle.main.bundleIdentifier ?? "", "defaults_suite": suite,
@@ -229,6 +291,11 @@ private final class UpdateUIController: ObservableObject {
         guard !bootstrapped else { return }
         bootstrapped = true
         await updater.check()
+        if scenario == .checkStaleResult || scenario == .checkRecovery {
+            // The fixture's logical minute passes so the second check is allowed; no real time is spent.
+            clock.advance(61)
+            await updater.check()
+        }
         writeState()
     }
 
@@ -236,7 +303,14 @@ private final class UpdateUIController: ObservableObject {
         let counts = installer.counts()
         let object: [String: Any] = ["scenario": scenario.rawValue, "phase": String(describing: updater.phase),
             "status": updater.statusText, "progress": updater.progress,
-            "error": updater.errorMessage ?? "", "can_check": !updater.isBusy,
+            "error": updater.errorMessage ?? "", "can_check": updater.canCheck,
+            "check_failed": updater.checkFailed,
+            "check_source": updater.checkSource?.rawValue ?? "",
+            "check_diagnostics": updater.checkDiagnostics,
+            "next_manual_check_at": updater.nextManualCheckAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+            "next_automatic_check_at": updater.nextAutomaticCheckAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+            "automatic_retry_at": updater.automaticRetryAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+            "api_not_before": updater.apiNotBefore.map { ISO8601DateFormatter().string(from: $0) } ?? "",
             "can_download": updater.canDownload, "can_install": updater.canInstall,
             "receives_test_builds": updater.channel != .stable, "test_channel_active": updater.prereleaseChannelActive,
             "can_change_test_channel": updater.canChangeChannel,

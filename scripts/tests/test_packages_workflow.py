@@ -68,9 +68,11 @@ class PackagesWorkflowTests(unittest.TestCase):
         self.assertNotIn("paths-ignore", TRIGGERS["workflow_dispatch"])
         self.assertNotIn("paths-ignore", TRIGGERS["pull_request"] or {})
 
-    def test_manual_inputs_select_a_preview_or_a_dev_release(self):
+    def test_manual_inputs_select_an_operation_and_a_preview_or_a_dev_release(self):
         inputs = TRIGGERS["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(inputs), {"channel", "base_version", "notes", "probe_session_fulltext"})
+        self.assertEqual(set(inputs), {"operation", "channel", "base_version", "notes", "probe_session_fulltext"})
+        self.assertEqual((inputs["operation"]["type"], inputs["operation"]["options"], inputs["operation"]["default"]),
+                         ("choice", ["build", "refresh-update-index"], "build"))
         self.assertEqual((inputs["channel"]["type"], inputs["channel"]["options"], inputs["channel"]["default"]),
                          ("choice", ["preview", "dev"], "preview"))
         for name in ("base_version", "notes"):
@@ -92,7 +94,9 @@ class PackagesWorkflowTests(unittest.TestCase):
 
     def test_free_text_inputs_never_reach_a_shell_script_or_a_condition(self):
         def scrub(text):
-            return text.replace("inputs.probe_session_fulltext", "")  # a boolean opt-in, not free text
+            # Two constrained inputs may appear in expressions: a boolean opt-in and a fixed
+            # choice of operation. Free-text inputs (base_version, notes) reach scripts only via env.
+            return text.replace("inputs.probe_session_fulltext", "").replace("inputs.operation", "")
 
         for name, job in JOBS.items():
             self.assertNotIn("inputs.", scrub(json.dumps({key: value for key, value in job.items() if key != "steps"})), name)
@@ -114,13 +118,16 @@ class PackagesWorkflowTests(unittest.TestCase):
                 self.assertNotIn("GITHUB_REF_NAME", step["run"])
         self.assertEqual(steps["Publish or verify this build's release"]["env"]["RELEASE_NOTES"], "${{ inputs.notes }}")
 
-    def test_publish_keeps_the_shared_lock_and_is_the_only_job_that_can_write(self):
+    def test_publish_and_refresh_keep_the_shared_lock_and_are_the_only_jobs_that_can_write(self):
         publish = JOBS["publish"]
         self.assertEqual(publish["concurrency"], {"group": "kaneopilot-stable-release", "cancel-in-progress": False})
         self.assertEqual(publish["permissions"], {"contents": "write"})
+        refresh = JOBS["refresh-update-index"]
+        self.assertEqual(refresh["concurrency"], {"group": "kaneopilot-stable-release", "cancel-in-progress": False})
+        self.assertEqual(refresh["permissions"], {"contents": "write"})
         self.assertEqual(WORKFLOW["permissions"], {"contents": "read"})
         for name, job in JOBS.items():
-            if name != "publish":
+            if name not in ("publish", "refresh-update-index"):
                 self.assertNotIn("permissions", job, name)
 
     def test_signing_and_publishing_follow_the_release_flag_not_the_ref(self):

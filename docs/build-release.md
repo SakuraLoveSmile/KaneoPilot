@@ -30,6 +30,7 @@ bash scripts/build_local_macos.sh --preview 1180x760 dark
 | --- | --- | --- |
 | 推送到 `dev` 或 `main`，或创建、重新打开、更新 PR | 运行 Python 隔离检查和平台检查，生成 Debug APK、Apple Silicon（arm64）DMG | 不创建 Release |
 | Actions → Packages → Run workflow，选择分支（`channel=preview`，默认） | 与分支构建相同；版本为 `0.0.0`，build 为 run number | 不创建 Release；手动选择标签会被拒绝 |
+| Actions → Packages → Run workflow，`operation=refresh-update-index`，选择 `dev` 或已包含本任务的 `main` | 只读复核已公开 Release 与资产，刷新 `updates` 分支的静态更新索引；不编译、不创建标签或 Release | 仅更新静态索引，见[软件更新静态索引（v1）](#软件更新静态索引v1) |
 | Actions → Packages → Run workflow，选择 `dev` 分支，`channel=dev` | 固定密钥签名 APK、arm64 DMG，版本为 `X.Y.Z-dev.<run number>` | 全部必需 job 成功后创建注释标签并发布 **GitHub 预发布**（开发版），不会成为 latest；客户端把更新通道切到「开发版」才会收到，见[开发版通道](#开发版通道) |
 | 推送合规的 annotated `vX.Y.Z` 标签 | 固定密钥签名 APK、arm64 DMG，版本由标签注入 | 全部必需 job 成功后发布正式 Release |
 
@@ -99,7 +100,7 @@ gh workflow run packages.yml --ref dev -f channel=dev -f base_version=0.2.1 -f n
 - manifest 的 `channel` 为 `"dev"`，其余字段与测试版相同；资产命名为 `KaneoPilot-X.Y.Z-dev.B-android.apk` / `KaneoPilot-X.Y.Z-dev.B-macos-arm64.dmg`。
 - Android 目前没有开发版通道：它的解析器把 `-dev.N` 当成无效候选忽略，所以开发版实际上只有 Mac 客户端会收到。
 
-发布 job 与正式版共用并发锁，一次只有一个发布 job 写 Release。它依次：复核产物与 manifest（含 B 等于 `build_number`）；幂等创建注释标签（已存在则必须是指向构建提交的注释标签，否则用 API 创建标签对象与引用）；查找或创建自己的 draft 预发布（正文带 `kaneopilot-ci:<sha>:<run>` 标记）；逐个核验或上传四个资产并读回哈希；最后 `PATCH {draft:false, prerelease:true}` 公开。不带 `make_latest`，也不读取 latest。他人的 draft、同名异包、被移动的标签、轻量或嵌套标签、空说明都在任何写入前中止；已公开的预发布缺资产不静默修补。
+发布 job 与正式版共用并发锁，一次只有一个发布 job 写 Release。它依次：复核产物与 manifest（含 B 等于 `build_number`）；幂等创建注释标签（已存在则必须是指向构建提交的注释标签，否则用 API 创建标签对象与引用）；查找或创建自己的 draft 预发布（正文带 `kaneopilot-ci:<sha>:<run>` 标记）；逐个核验或上传四个资产并读回哈希；最后 `PATCH {draft:false, prerelease:true}` 公开。不带 `make_latest`，也不读取 latest。他人的 draft、同名异包、被移动的标签、轻量或嵌套标签、空说明都在任何写入前中止；已公开的预发布缺资产不静默修补。公开/确认已有 Release 之后，同一 job 仍在 `kaneopilot-stable-release` 锁内运行 `scripts/update_feed.py reconcile` 刷新静态更新索引；索引失败使该 job 失败，但保留已公开 Release。
 
 保留策略：测试预发布与标签全部保留，不自动删除；清理须单独授权。
 
@@ -129,7 +130,7 @@ macOS 使用 GitHub 托管 macOS runner（Apple Silicon）构建仅含 arm64 的
 
 BOT 正反对照直接调用固定 SDK 的真实检测器，分别使用全新 XDG 目录及默认状态构造，核对实际 `tool_state` 路径和落盘结果。负向证据必须包含真实 metadata 请求的拒绝：操作系统权限错误码，或 Codex 代理在上游连接前返回的 HTTP 403、专用 `x-proxy-error: blocked-by-allowlist` 响应头与目标、原因、决策、策略来源均精确匹配的拒绝 JSON。普通网络故障、普通 403 或其他 HTTP 响应一律拒绝。固定 Flutter SDK 会将任何完成的 HTTP 响应判为 bot，故代理拒绝分支核对真实的 `true` 持久状态，系统权限错误分支核对 `false`；不伪造 SDK 结果。响应正文在真实 getter 完成后另行有限读取，不改变 SDK 的请求路径。正常 Flutter 命令的冻结 XDG 状态也单独保存；诊断探针不替代业务 verify。
 
-本工作流只有最终 `publish` job 使用共享并发锁，避免两次发布同时修改 latest；检查和构建仍按各自标签运行。GitHub concurrency 不是可靠队列，新的等待 job 可能替换原等待 job，因此仍须遵守一次发布一个版本。只有比当前 latest 稳定版本更高的版本才设为 latest；补发旧版本不会将稳定下载入口降级。无法识别当前 latest 版本时明确受阻，需维护者核对，不能猜测。
+本工作流中最终 `publish` 与独立 `refresh-update-index` job 使用同一把 `kaneopilot-stable-release` 共享并发锁，避免两次发布或发布与索引刷新同时修改 latest 或 `updates` 分支；检查和构建仍按各自标签运行。GitHub concurrency 不是可靠队列，新的等待 job 可能替换原等待 job，因此仍须遵守一次发布一个版本；索引写本身另以非强推 ref 更新和版本比较兜底。只有比当前 latest 稳定版本更高的版本才设为 latest；补发旧版本不会将稳定下载入口降级。无法识别当前 latest 版本时明确受阻，需维护者核对，不能猜测。
 
 ### 内置 Python 运行时与架构
 
@@ -158,19 +159,20 @@ Mac 只发布和更新 Apple Silicon（arm64）。`v0.4.0` 是最后一个 Unive
 - 不要为同一个标签手动创建新 run：新的构建编号与旧 Release 身份不同。也不要删除标签、Release 或资产来绕过身份检查。
 - 若原产物已过期，或重建后的字节不同，保留原现场并发布新版本；不要声称重复构建一定产生逐字节相同的 DMG。
 - 已发布版本再次核对保持只读；缺失或内容冲突明确失败，不悄悄修补。
+- Release 已公开但静态索引刷新失败：保留已公开 Release，job/run 显示失败并给出恢复入口（受信 dev/main 上 `gh workflow run packages.yml --ref dev -f operation=refresh-update-index`）；重跑原发布 job 也应先只读验证 Release 再幂等刷新索引。不要删除 Release、移动标签、覆盖资产或重新打包补偿。
 - 测试版发布失败或被取消：draft 对客户端不可见。重跑原 run 中失败或被取消的发布 job，复用原产物；原产物已过期或字节不同，就前滚发布新的测试版（新的 run number）。不要为同一个 run 另建标签，也不要删除标签、Release 或资产来绕过身份检查。
 
 下载正式包后，在下载目录运行 `shasum -a 256 -c SHA256SUMS`，并对照 `manifest.json` 的源码 SHA、版本和签名身份。构建成功、安装验证、真机验收和正式发布分别记录。
 
 ## App 内获取更新
 
-macOS「设置 → 高级 → 软件更新」与 Android「连接 → 软件更新」使用固定公开仓库 `SakuraLoveSmile/KaneoPilot` 的 GitHub Release，不需要 GitHub、Kaneo 或手机配对凭据。更新偏好和安装包缓存属于各平台 App，不写调度 SQLite，也不改变任务协议。两端默认启用自动检查和自动下载；Mac 在 App 运行期间、Android 在前台每 6 小时检查，重新进入前台会补做已到期检查。关闭自动检查仍可手动检查；关闭自动下载仍可手动下载。Android 自动下载仅在非计费网络进行，手动下载可使用当前网络。
+macOS「设置 → 高级 → 软件更新」与 Android「连接 → 软件更新」使用固定公开仓库 `SakuraLoveSmile/KaneoPilot` 的更新元数据与 GitHub Release，不需要 GitHub、Kaneo 或手机配对凭据。正常检查先读本仓库的静态更新索引，只有索引暂不可用时才有限回退固定 GitHub API；索引契约与发布端流程见[软件更新静态索引（v1）](#软件更新静态索引v1)。更新偏好和安装包缓存属于各平台 App，不写调度 SQLite，也不改变任务协议。两端默认启用自动检查和自动下载；Mac 在 App 运行期间、Android 在前台每 6 小时检查，重新进入前台会补做已到期检查。关闭自动检查仍可手动检查；关闭自动下载仍可手动下载。Android 自动下载仅在非计费网络进行，手动下载可使用当前网络。
 
 共享获取规则：
 
-- 正式版通道只接受固定仓库最新的非 draft、非 prerelease 的严格 `vMAJOR.MINOR.PATCH` 正式版，按三段整数比较；版本相同或较旧不升级。同版本不因 build 变化更新。开发版通道的规则见下文「开发版通道（客户端）」。版本为 `0.0.0` 的云端开发包以及 Android Debug 包可以手动查看正式版，但不会自动检查、下载或安装，以免把候选源码换回旧正式版或让自动测试访问真实网络。
-- **先比版本，再读清单**：检查先用 Release 的 tag 版本与已装版本比较，候选不高于已装版本就直接显示「已是最新」，不读取 `manifest.json`，也不校验包身份。这与「候选严格更高才提供」等价，不会放过任何本来会提示的更新；好处是不符合当前包契约的旧发布（例如通用的 `v0.2.0`）只要不会被提供，就不会让检查报错。启动时恢复上次保存的候选走同一规则：不高于已装版本，或不满足当前包契约，一律静默丢弃候选和对应的缓存包。候选更高却校验失败，仍然是错误。
-- 一次检查冻结 Release 的 tag、发布页、资产名和下载 URL。`manifest.json` 来自该 Release 的唯一同名资产；目标包名固定为 `KaneoPilot-X.Y.Z-macos-arm64.dmg` / `KaneoPilot-X.Y.Z-android.apk`。下载不能重新走 latest 别名。所有元数据 URL 和初始下载 URL 均须是固定仓库的 HTTPS URL；资产下载仅允许重定向至 GitHub 的 HTTPS 资产 CDN，不发送凭据。
+- 正式版通道只接受固定仓库最新的非 draft、非 prerelease 的严格 `vMAJOR.MINOR.PATCH` 正式版（正常检查来自静态索引的 `stable` entry，回退时来自 `/releases/latest`），按三段整数比较；版本相同或较旧不升级。同版本不因 build 变化更新。开发版通道的规则见下文「开发版通道（客户端）」。版本为 `0.0.0` 的云端开发包以及 Android Debug 包可以手动查看正式版，但不会自动检查、下载或安装，以免把候选源码换回旧正式版或让自动测试访问真实网络。
+- **先比版本，再读清单**：检查先用索引/Release 的 tag 版本与已装版本比较，候选不高于已装版本就直接显示「已是最新」，不读取 `manifest.json`，也不校验包身份。这与「候选严格更高才提供」等价，不会放过任何本来会提示的更新；好处是不符合当前包契约的旧发布（例如通用的 `v0.2.0`）只要不会被提供，就不会让检查报错。启动时恢复上次保存的候选走同一规则：不高于已装版本，或不满足当前包契约，一律静默丢弃候选和对应的缓存包。候选更高却校验失败，仍然是错误。
+- 一次检查冻结候选的 tag、发布页、资产名和下载 URL（静态索引即该快照）。`manifest.json` 来自该候选的唯一同名资产；目标包名固定为 `KaneoPilot-X.Y.Z-macos-arm64.dmg` / `KaneoPilot-X.Y.Z-android.apk`。下载不能重新走 latest 别名。所有元数据 URL 和初始下载 URL 均须是固定仓库的 HTTPS URL；索引 URL 另受[静态索引传输白名单](#软件更新静态索引v1)约束，资产下载仅允许重定向至 GitHub 的 HTTPS 资产 CDN，不发送凭据。
 - manifest 顶层 `version/tag/source_sha/build_number` 与目标 artifact 的同名身份一致；目标平台唯一、文件名一致、SHA256 为 64 位十六进制、大小为正整数且不超过 1 GiB，源码为 40 位十六进制，build 为正整数。元数据读取最多 2 MiB。包实际字节数和 SHA256 均通过后才进入可安装状态；中断、超长、哈希不符或网络失败给出明确重试入口，不把部分文件当完整包。重复点击不创建并发的检查/下载/安装。
 - macOS `signature_type=codedirectory-sha256` 是 **DMG** 的 CodeDirectory 指纹；Android `certificate-sha256` 是 APK 证书指纹。SHA256 与这些发布元数据来自同一个 HTTPS 发布来源，不代表独立签名认证；macOS 仍为 ad-hoc、未公证。
 
@@ -184,13 +186,112 @@ Android 下载后先核对 APK 包名、版本、`versionCode`、发布证书指
 
 - Mac 的更新通道是两档选择（正式版 / 开发版），保存在 `softwareUpdate.channel`。旧版本的三档记录里 `test` 与 `dev` 都落到「开发版」，布尔开关 `softwareUpdate.receivesTestBuilds` 按其值迁移（true→开发版，false→正式版）；没有任何记录的新安装默认「开发版」。
 - 通道决定接受哪些版本形态：正式版只收 `X.Y.Z`；开发版收 `X.Y.Z` 与 `-dev.N`。任务分支的 `-test.N` 无论哪个通道都不再被接收。
-- 开发版候选来自同一次 `GET /repos/SakuraLoveSmile/KaneoPilot/releases?per_page=100`，只保留 `prerelease=true`、`-dev.N` 形态的条目，并自行排序（GitHub 列表按提交日期排序且只取前 100 条）；胜出候选的 manifest 必须 `channel` 为 `dev`、`build_number` 等于 B、`base_version` 与 `branch` 合规。胜出候选校验失败就是错误，不退回另一个。
-- 每次检查的 API 请求：正式版通道 1 次，开发版通道 2 次；任一请求失败整次检查失败并提示重试。
+- 开发版候选：正常检查在索引的 `dev` 与 `stable` 两个 entry 中按共享排序取更高者；只有索引暂不可用并回退 API 时，才使用 `GET /repos/SakuraLoveSmile/KaneoPilot/releases?per_page=100`，只保留 `prerelease=true`、`-dev.N` 形态的条目，并自行排序（GitHub 列表按提交日期排序且只取前 100 条）。胜出候选的 manifest 必须 `channel` 为 `dev`、`build_number` 等于 B、`base_version` 与 `branch` 合规。胜出候选校验失败就是错误，不退回另一个。
+- 正常检查只读静态索引，匿名 GitHub API 请求数为 **0**；索引成功时不得再请求 API。仅索引遇到[允许回退的暂不可用错误](#索引不可用时的回退错误分类与恢复时间)时，才回退原 API 一次：正式版通道最多 1 次、开发版通道最多 2 次（上限，不是固定请求数）。索引/清单结构、身份、哈希、通道、schema 或证书错误不回退，也不换较旧候选。
 - 把通道收窄到「正式版」时，待安装的开发版候选、缓存包、进行中的下载和持久化记录一并清除；已装开发版保持不动，等待更高版本。
-- 传输白名单放行 latest、上述列表 URL，以及 `…/releases/download/vX.Y.Z[-dev.B]/<manifest.json 或对应安装包>`；目标包名 `KaneoPilot-X.Y.Z[-dev.B]-macos-arm64.dmg`。
+- 传输白名单放行固定索引 URL（`https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json`，仅此一条 Raw 路径）、latest、上述列表 URL，以及 `…/releases/download/<合规标签>/<manifest.json 或对应安装包>`；历史 `-test.N` 标签仍在传输白名单内，但两档客户端通道都不提供测试版。目标包名 `KaneoPilot-X.Y.Z[-dev.B]-macos-arm64.dmg`。
+- 资产解析白名单同样保留历史 `-test.N` 形态，只为读取旧记录；通道过滤独立保证测试版不会被提供给用户。
 - 自动下载仅在「开发版通道 + 自动下载开启」时进行；安装前仍需用户确认，界面显示「开发版」标记与来源分支。
 - 开发版 Mac App 的 `CFBundleShortVersionString` 是 `X.Y.Z-dev.B`、`CFBundleVersion` 是 B；安装助手按同一排序规范只安装更高的版本，涉及预发布时构建号也须更高。
 - 旧测试版构建（`X.Y.Z-test.B`）会被识别为预发布，但两条通道都不再提供它：要回到开发版线，需手动安装一次开发版安装包。
+
+## 软件更新静态索引（v1）
+
+本节是软件更新元数据来源的权威定义。正常检查先读本仓库 `updates` 分支根目录的静态索引；索引成功时**不再**请求匿名 GitHub API。只有索引遇到本节允许的暂不可用错误时，才回退一次固定 API。索引只保存已经公开的发布信息，不包含源码、令牌、本机路径、调度数据或私人日志。
+
+固定入口（客户端唯一允许的索引地址）：
+
+```text
+https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json
+```
+
+- 传输白名单只放行该 HTTPS URL：主机 `raw.githubusercontent.com`、仓库 `SakuraLoveSmile/KaneoPilot`、分支 `updates`、精确路径 `channels.json`；禁止 userinfo、查询串（包括防缓存随机参数）、非 443 端口，以及任何其他 Raw 或仓库路径。重定向逐跳校验，任一跳不满足同一规则即失败；跨源跳转不携带 Authorization/Cookie。该来源不改变安装包与 Release 资产既有的传输白名单。
+- 响应上限 512 KiB，流式读取也检查；超限、证书校验失败、非法重定向或非 200 都按失败处理，不显示部分内容。
+- `generated_at` 是发布端生成时刻，不能代替本机成功检查时间；长时间没有发布不等于索引过期。
+
+### v1 数据形状
+
+```json
+{
+  "schema_version": 1,
+  "repository": "SakuraLoveSmile/KaneoPilot",
+  "generated_at": "2026-12-07T02:30:00Z",
+  "channels": {
+    "stable": null,
+    "dev": {
+      "source_sha": "40 位小写十六进制",
+      "build_number": 551,
+      "manifest_sha256": "64 位小写十六进制",
+      "release": {
+        "tag_name": "v0.6.2-dev.551",
+        "html_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/tag/v0.6.2-dev.551",
+        "draft": false,
+        "prerelease": true,
+        "body": "公开说明（不超过 16384 UTF-8 字节）",
+        "assets": [
+          {"name": "KaneoPilot-0.6.2-dev.551-android.apk",
+           "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-android.apk",
+           "size": 18742016},
+          {"name": "KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
+           "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/KaneoPilot-0.6.2-dev.551-macos-arm64.dmg",
+           "size": 47251712},
+          {"name": "manifest.json",
+           "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/manifest.json",
+           "size": 2048},
+          {"name": "SHA256SUMS",
+           "browser_download_url": "https://github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.6.2-dev.551/SHA256SUMS",
+           "size": 512}
+        ]
+      }
+    }
+  }
+}
+```
+
+- 顶层必填：`schema_version`（整数，恰为 1）、`repository`（恰为 `SakuraLoveSmile/KaneoPilot`）、`generated_at`（UTC RFC3339 `YYYY-MM-DDTHH:MM:SSZ`）、`channels`（恰含 `stable` 与 `dev`）。两者都写 `null` 是无效索引；只有发布端确认对应通道确实没有公开版本时才能写 `null`，接口错误不能当成「没有版本」。
+- `entry`：`source_sha` 为 40 位小写十六进制；`build_number` 为正整数；`manifest_sha256` 是 `manifest.json` 精确字节的 SHA-256（64 位小写十六进制）。`release` 是现有 `GitHubSoftwareRelease` 解析器可解码的最小快照：`tag_name` 为合规 `vX.Y.Z` 或 `vX.Y.Z-dev.B`，`html_url` 是本仓库该标签的固定发布页，`draft` 为 false，`prerelease` 与通道一致（stable 为 false、dev 为 true），`body` 为公开说明且不超过 16384 UTF-8 字节（不截断编码），`assets` 恰含该标签的 APK、arm64 DMG、`manifest.json`、`SHA256SUMS` 四个唯一资产；名称与 `browser_download_url` 必须由标签按既有规则推导，`size` 为正整数。索引是发布流程验证后的快照，不代表客户端本次调用了 GitHub API。
+- 同一 schema 下未知新增字段可忽略；未知 `schema_version` 明确报「不支持的更新索引格式」，不得回退掩盖。数值拒绝布尔、负数和浮点；必填、类型、重复身份、通道与来源均严格校验。
+- 共享样例 `scripts/tests/fixtures/update-feed-v1.json` 同时供 Python 与 macOS 夹具读取；其中测试专用的 `_fixture.test_manifests` 保存对应 `manifest.json` 的精确字节并标注用途，用于核对 `manifest_sha256`。生产 schema 不因这些测试字段改变。
+
+### 通道选择与校验责任
+
+1. 正式版通道只读 `stable` entry；开发版通道在 `stable` 与 `dev` 两个 entry 中按共享版本排序取更高者。两档都拒绝 `-test.N`。
+2. 先完整校验索引与 entry 身份。候选不高于已装版本时按无更新处理，不读取其 manifest。胜出且更高时，从标签推导的不可变 URL 读取 `manifest.json`，核对资产大小、`manifest_sha256`、`source_sha` 与 `build_number`，再交给原 `SoftwareReleaseParser` 校验版本、通道、分支、macOS 架构与资产身份；既有包校验与安装确认不放宽。
+3. 任一索引/胜出清单的结构、身份、大小、哈希、来源或通道校验失败，整次检查失败：不换较旧候选、不换 API、不用旧缓存声称成功。已选定候选的 manifest 网络失败同样只报告该候选不可验证。
+4. 安装包仍从本仓库固定标签资产下载，继续校验大小、SHA256、签名指纹和安装时身份。索引哈希是同一 GitHub 信任边界内的完整性绑定，不是独立数字签名或离线发布者认证。
+
+### 索引不可用时的回退、错误分类与恢复时间
+
+- 每次检查最多读一次索引，同次不立即重试。仅 DNS/连接失败、超时，或 HTTP 403、404、408、410、429、5xx 时允许回退一次原 API：正式版最多 1 次匿名 API，开发版最多 2 次（latest + 列表）。两个来源不混合。取消、证书校验失败、非法重定向、响应超限、JSON/身份/哈希/通道/schema 错误不允许回退；候选清单失败也不触发来源回退。
+- 回退 API 使用原候选算法与大小限制，保留前 100 项的能力边界，不新增匿名分页扫描。API 冷却未结束时跳过整个 API 回退，不发探测请求，保留静态源原错误并说明兼容接口的恢复时间。
+- 双来源失败保留两段简短来源诊断，不用后一个错误覆盖前一个；界面用固定中文模板，不显示出口 IP 或服务端原文。错误正文最多读 4 KiB，仅用于识别 GitHub 明确的限流信息；日志不写认证头、签名下载 URL 查询串或任何 Token。
+- 分类：API 403 且 `X-RateLimit-Remaining=0`（或 GitHub JSON 明确 `API rate limit exceeded`）为主额度耗尽，用有效 `X-RateLimit-Reset` 计算恢复时间；403 secondary rate limit 或 429 为限流，优先有效 `Retry-After`（秒数或 HTTP-date），缺失按 15 分钟；其他 403 为访问拒绝，不能归类为额度耗尽；其他暂时网络/5xx 为来源暂不可用，不在同次循环重试。
+- 多个有效服务端时间取较晚者并加 5 秒余量；用响应 `Date` 与接收时间校正服务端绝对时间；时间无效、已过期或缺失按 15 分钟。持久化等待至少 60 秒、最长 24 小时，异常值不能永久锁住更新。
+- 成功后自动检查仍为 6 小时；完整失败后 15 分钟再试；任意两次手动检查至少间隔 60 秒并持久化。API 冷却单独保存且只约束 `api.github.com`，静态源仍按正常/失败调度尝试；切换通道不清除 API 冷却。
+
+### 发布端生成与原子更新
+
+`python3 scripts/update_feed.py reconcile --dry-run` 只读生成差异，可在本地运行，但仍需要 `GITHUB_TOKEN` 读取 GitHub API（无 Token 会在联网前退出）；`python3 scripts/update_feed.py reconcile` 实际写入，只允许 GitHub-hosted Actions（先过 `scripts/require_actions.sh` 的同一守卫）。实际仓库、分支和路径固定为上述来源，写操作使用 job 的 `contents: write` Token，客户端不接触它。
+
+1. 正式版只用鉴权 `GET /releases/latest` 的业务语义，不能以扫描到的最高稳定标签替代。开发版完整分页读取公开 Releases，按共享排序取最高合规 `-dev.N`，忽略 draft 与历史 `-test.N`。任一分页失败、latest 身份无效或选中候选不完整即失败：不写 `null`、不降级到次新候选。
+2. 对选中的至多两个候选：验证 annotated tag 直接指向 manifest 的 `source_sha`；核对公开/draft/预发布标志、固定资产名、完整资产分页、大小、清单字段、构建号、两平台签名指纹与架构。dev 的 manifest 必须 `channel=dev`、`branch=dev`、B 等于 `build_number`；stable 保持既有的无 `channel` 形状。`target_commitish` 只作辅助，不作为源码身份依据。
+3. 读取 `manifest.json` 与 `SHA256SUMS`；两份包名称、大小、SHA256 必须一致。包资产有 GitHub `sha256:…` digest 时比较 digest；缺 digest 时才以受限流式读取计算哈希，严格检查声明大小与 1 GiB 包上限。不下载安装或执行包。
+4. 已有索引时：任一通道版本不得倒退，已有非 `null` 通道不得静默消失；同一标签的源码、构建号、manifest 哈希或资产身份变化必须失败；仅正文等允许显示字段可更新。内容无变化时不为 `generated_at` 制造提交。远端撤回导致冲突时报告并等待明确决定，不自动改写历史。
+5. 原子写：读 `updates` 分支头 H；写 blob，基于原 tree 只替换 `channels.json`（保留其他文件），创建 parent 为 H 的 commit，再以 `force: false` 更新 ref。GitHub 的非快进检查拒绝竞争写入；冲突时重读来源与分支并重算，最多再试一次，仍冲突明确失败，不强推。
+6. 首次无 ref 时创建无 parent 的初始 commit 再建 `refs/heads/updates`，不复制 dev 源码；创建竞争同样重读判断。已有分支存在但无文件可补文件；已有索引格式或身份异常时停止，不自动覆盖修复。
+7. 成功后按新 commit SHA 经 API 读回 `channels.json`，核对完整字节哈希与 ref 指向，输出 ref/commit、通道标签与更新状态；不谎报 Raw/CDN 已可见。
+
+### refresh-update-index 模式
+
+Packages 的 `workflow_dispatch` 提供 `operation` 输入：`build`（默认）与 `refresh-update-index`；普通 push/PR/tag 完全保持原构建路径。`refresh-update-index` 仅允许 `workflow_dispatch` 且 ref 为 `dev` 或已包含本任务的 `main`，要求 `channel=preview`、`base_version`/`notes` 为空、`probe_session_fulltext=false`；参数不符明确失败，且不会在路由前把刷新当成预览构建。该模式只执行只读路由校验与独立刷新 job：identity、测试、两端编译、codex-platforms 与包发布全部跳过。刷新 job 单独获得 `contents: write`、使用与 publish 相同的 `kaneopilot-stable-release` 锁，从所选受信分支的本次固定 SHA 运行 `scripts/update_feed.py reconcile`，不运行 PR 或任意输入脚本；只重新验证已有公开成果，不安装、不执行下载包。
+
+### Release 已公开但索引失败
+
+Release 与索引不是跨资源事务。正常发布 job 在资产校验并成功公开/确认已有 Release 之后、仍在发布锁内执行 reconcile；失败时 job/run 必须显示失败，保留已公开 Release，并打印「Release 已公开，索引未刷新」及恢复入口（受信 dev/main 上 `gh workflow run packages.yml --ref dev -f operation=refresh-update-index`）。不得删除 Release、移动标签、覆盖资产或重新打包补偿；重跑正常发布 job 应先只读验证已公开 Release，再幂等刷新索引。
+
+### 旧客户端过渡
+
+0.6.2（含构建 551）及更老的客户端不认识静态索引，仍按原 API 规则检查。过渡发布说明要给出修复版固定标签链接、校验值与手动安装步骤，或说明等 API 额度恢复后正常升级；不能承诺旧客户端无需升级便自动摆脱限流，也不能为验证覆盖用户的 `/Applications/KaneoPilot.app`。Android 目前不读索引，继续使用原正式版 API 规则；索引仍保留两平台资产信息，供以后独立接入。
 
 ## 缓存清理
 

@@ -288,6 +288,18 @@ class GitHub:
             # Never include request headers, token or arbitrary server response in logs.
             raise RuntimeError("GitHub %s failed (%s): %s" % (method, error.code, path)) from None
 
+    def stream(self, path):
+        """Open a GET whose body the caller hashes in bounded chunks (release assets).
+
+        The caller enforces the declared size and its own limit; this method never buffers
+        the body in memory.
+        """
+        url = "https://api.github.com" + path
+        headers = {"Authorization": "Bearer " + self.token, "X-GitHub-Api-Version": "2022-11-28",
+                   "Accept": "application/octet-stream", "User-Agent": "KaneoPilot-release"}
+        request = urllib.request.Request(url, headers=headers, method="GET")
+        return self.opener.open(request, timeout=120)
+
 
 def make_latest(api, prefix, tag):
     latest = api.request("GET", prefix + "/releases/latest")

@@ -63,6 +63,27 @@ private func loadVersionVectors() throws -> [String: Any] {
 
 private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
 
+/// A controllable clock: scheduling and recovery tests never wait for real time.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    init(_ start: Date = Date(timeIntervalSince1970: 1_800_000_000)) { current = start }
+    var now: Date { lock.lock(); defer { lock.unlock() }; return current }
+    func advance(_ seconds: TimeInterval) { lock.lock(); current = current.addingTimeInterval(seconds); lock.unlock() }
+}
+
+/// Test convenience for checks against a fresh install; production code always passes a real installed version.
+private extension SoftwareUpdateServing {
+    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease {
+        let result = try await check(SoftwareUpdateCheckRequest(channel: channel,
+                                                                installed: try SoftwareVersion("0.0.0")))
+        guard let candidate = result.candidate else {
+            throw SoftwareUpdateError.invalid("fixture expected a candidate")
+        }
+        return candidate
+    }
+}
+
 /// Only the explicit live-download CLI uses the real GitHub transport.
 /// Keep progress off stdout so the final evidence remains one JSON object.
 private final class LiveDownloadProgress: @unchecked Sendable {
@@ -79,6 +100,19 @@ private final class LiveDownloadProgress: @unchecked Sendable {
     }
 }
 
+/// Collected request observations for --live-check; locked because the transport reports from its tasks.
+private final class LiveCheckObservations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [SoftwareUpdateRequestObservation] = []
+    func append(_ observation: SoftwareUpdateRequestObservation) {
+        lock.lock(); items.append(observation); lock.unlock()
+    }
+    var values: [SoftwareUpdateRequestObservation] {
+        lock.lock(); defer { lock.unlock() }
+        return items
+    }
+}
+
 private final class FixtureTransport: SoftwareUpdateTransport, @unchecked Sendable {
     let release: SoftwareRelease
     var bytes: Data
@@ -87,6 +121,10 @@ private final class FixtureTransport: SoftwareUpdateTransport, @unchecked Sendab
     private(set) var downloads = 0
     init(release: SoftwareRelease = fixtureRelease(), bytes: Data = packageBytes) { self.release = release; self.bytes = bytes }
     func data(from url: URL, maximumSize: Int) async throws -> Data {
+        // The static index is probed first; here it is unavailable so these fixtures exercise the API path.
+        if url == SoftwareUpdateSource.updateIndexURL {
+            throw SoftwareUpdateError.network(.timedOut)
+        }
         requested.append(url)
         let objects = fixtureObjects(release)
         if url == SoftwareUpdateSource.latestURL { return try json(objects.0) }
@@ -110,11 +148,11 @@ private final class FixtureService: SoftwareUpdateServing, @unchecked Sendable {
     private(set) var downloads = 0
     var failure = false
     init(release: SoftwareRelease = fixtureRelease()) { self.release = release }
-    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease {
+    func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
         checks += 1
         try await Task.sleep(nanoseconds: 20_000_000)
         if failure { throw SoftwareUpdateError.transport("offline fixture") }
-        return release
+        return SoftwareUpdateCheckResult(candidate: release, source: .api)
     }
     func download(_ release: SoftwareRelease, cacheDirectory: URL,
                   progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
@@ -152,7 +190,9 @@ private actor DelayedProgressService: SoftwareUpdateServing {
     let release = fixtureRelease()
     var callbacks: [@Sendable (Double) -> Void] = []
     var held: CheckedContinuation<Void, Never>?
-    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease { release }
+    func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+        SoftwareUpdateCheckResult(candidate: release, source: .api)
+    }
     func download(_ release: SoftwareRelease, cacheDirectory: URL,
                   progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         callbacks.append(progress)
@@ -178,6 +218,9 @@ private final class ChannelTransport: SoftwareUpdateTransport, @unchecked Sendab
     var listEntries: [Any]
     var manifests: [URL: Data] = [:]
     var failing: Set<URL> = []
+    /// When set, the static index probe succeeds; otherwise it fails like an unreachable Raw host.
+    var indexData: Data?
+    private(set) var indexRequests = 0
     private(set) var requested: [URL] = []
 
     init(stable: SoftwareRelease, listed: [SoftwareRelease]) throws {
@@ -191,6 +234,11 @@ private final class ChannelTransport: SoftwareUpdateTransport, @unchecked Sendab
     var apiRequests: Int { requested.filter { $0.host == "api.github.com" }.count }
 
     func data(from url: URL, maximumSize: Int) async throws -> Data {
+        if url == SoftwareUpdateSource.updateIndexURL {
+            indexRequests += 1
+            if let indexData { return indexData }
+            throw SoftwareUpdateError.network(.notConnectedToInternet)
+        }
         requested.append(url)
         if failing.contains(url) { throw SoftwareUpdateError.transport("GitHub 更新请求失败（HTTP 403），请稍后重试") }
         let body: Data
@@ -260,12 +308,14 @@ private final class ChannelService: SoftwareUpdateServing, @unchecked Sendable {
     private(set) var downloads = 0
     init(stable: SoftwareRelease, test: SoftwareRelease? = nil) { self.stable = stable; self.test = test }
 
-    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease {
-        flags.append(channel)
+    func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+        flags.append(request.channel)
         try await Task.sleep(nanoseconds: 20_000_000)
-        guard channel.followsPrereleases, let test else { return stable }
+        guard request.channel.followsPrereleases, let test else {
+            return SoftwareUpdateCheckResult(candidate: stable, source: .api)
+        }
         let stableVersion = try SoftwareVersion(stable.version), testVersion = try SoftwareVersion(test.version)
-        return testVersion > stableVersion ? test : stable
+        return SoftwareUpdateCheckResult(candidate: testVersion > stableVersion ? test : stable, source: .api)
     }
 
     func download(_ release: SoftwareRelease, cacheDirectory: URL,
@@ -286,7 +336,9 @@ private actor HeldDownloadService: SoftwareUpdateServing {
     private var cancelled = false
     init(release: SoftwareRelease) { self.release = release }
 
-    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease { release }
+    func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+        SoftwareUpdateCheckResult(candidate: release, source: .api)
+    }
 
     func download(_ release: SoftwareRelease, cacheDirectory: URL,
                   progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
@@ -307,10 +359,10 @@ private actor GatedService: SoftwareUpdateServing {
     private var gate: CheckedContinuation<Void, Never>?
     init(stable: SoftwareRelease, test: SoftwareRelease) { self.stable = stable; self.test = test }
 
-    func latest(channel: SoftwareUpdateChannel) async throws -> SoftwareRelease {
+    func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
         calls += 1
         if calls == 1 { await withCheckedContinuation { gate = $0 } }
-        return channel.followsPrereleases ? test : stable
+        return SoftwareUpdateCheckResult(candidate: request.channel.followsPrereleases ? test : stable, source: .api)
     }
 
     func download(_ release: SoftwareRelease, cacheDirectory: URL,
@@ -394,7 +446,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         rejects("duplicate platform") { _ = try SoftwareReleaseParser.parse(releaseData: json(release), manifestData: json(duplicatedArtifact)) }
         var missing = release; missing["assets"] = Array((release["assets"] as! [[String: Any]]).prefix(1))
         rejects("missing package") { _ = try SoftwareReleaseParser.parse(releaseData: json(missing), manifestData: json(manifest)) }
-        for allowed in [SoftwareUpdateSource.latestURL, expected.downloadURL,
+        for allowed in [SoftwareUpdateSource.latestURL, SoftwareUpdateSource.updateIndexURL, expected.downloadURL,
                         URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/1/file?token=public-signed-url")!] {
             check(SoftwareUpdateSource.isTransportURLAllowed(allowed), "allowed transport")
         }
@@ -402,7 +454,16 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
                           "https://github.com/other/repo/releases/download/v0.2.0/file",
                           "https://github.com/SakuraLoveSmile/KaneoPilot/releases/latest/download/file",
                           "https://example.com/file", "https://release-assets.githubusercontent.com/other/file",
-                          "https://user:password@github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.2.0/file"] {
+                          "https://user:password@github.com/SakuraLoveSmile/KaneoPilot/releases/download/v0.2.0/file",
+                          // The static index is one exact HTTPS Raw path; nothing around it is allowed.
+                          "http://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json",
+                          "https://raw.githubusercontent.com/other/repo/updates/channels.json",
+                          "https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/main/channels.json",
+                          "https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json?x=1",
+                          "https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/index.json",
+                          "https://raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/sub/channels.json",
+                          "https://raw.githubusercontent.com:8443/SakuraLoveSmile/KaneoPilot/updates/channels.json",
+                          "https://user:password@raw.githubusercontent.com/SakuraLoveSmile/KaneoPilot/updates/channels.json"] {
             check(!SoftwareUpdateSource.isTransportURLAllowed(URL(string: forbidden)!), "forbidden redirect \(forbidden)")
         }
 
@@ -467,11 +528,12 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let service = FixtureService(), installer = FixtureInstaller()
+        let clock = TestClock()
         var requestsTermination = 0
         let manager = SoftwareUpdateManager(service: service, installer: installer, defaults: defaults,
             currentVersion: "0.1.0", currentBuild: "2026102101", targetURL: root.appendingPathComponent("KaneoPilot.app"),
             cacheURL: root.appendingPathComponent("manager"), allowsNetwork: true,
-            requestTermination: { requestsTermination += 1 })
+            now: { clock.now }, requestTermination: { requestsTermination += 1 })
         check(manager.automaticallyChecks && manager.automaticallyDownloads, "automatic defaults")
         let first = Task { @MainActor in await manager.check() }
         await Task.yield()
@@ -512,7 +574,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
             defaults: failureDefaults, currentVersion: "0.1.0", currentBuild: "2026102101",
             targetURL: root.appendingPathComponent("helper-failure/KaneoPilot.app"),
             cacheURL: root.appendingPathComponent("manager-helper-failure"), allowsNetwork: true,
-            requestTermination: { failureTerminationRequests += 1 })
+            now: { clock.now }, requestTermination: { failureTerminationRequests += 1 })
         await failureManager.check()
         check(failureService.checks == 1 && failureService.downloads == 1 && failureManager.canInstall,
               "helper failure fixture independently reaches install-ready")
@@ -539,22 +601,27 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         manager.automaticallyDownloads = false
         let noNetwork = FixtureService()
         let disabled = SoftwareUpdateManager(service: noNetwork, defaults: defaults,
-            currentVersion: "0.1.0", cacheURL: root.appendingPathComponent("disabled"), allowsNetwork: true)
+            currentVersion: "0.1.0", cacheURL: root.appendingPathComponent("disabled"), allowsNetwork: true,
+            now: { clock.now })
         await disabled.checkIfDue()
         check(noNetwork.checks == 0, "disabled automatic checking is silent")
+        clock.advance(61)
         await disabled.check()
         check(noNetwork.checks == 1 && noNetwork.downloads == 0 && disabled.phase == .available,
               "manual checking works with automatic toggles off")
         noNetwork.failure = true
+        clock.advance(61)
         await disabled.check()
         check(disabled.phase == .available && disabled.errorMessage != nil, "network failure retains known release and retry")
 
         let previewService = FixtureService()
         let preview = SoftwareUpdateManager(service: previewService, defaults: defaults,
-            currentVersion: "0.0.0", cacheURL: root.appendingPathComponent("preview"), allowsNetwork: true)
+            currentVersion: "0.0.0", cacheURL: root.appendingPathComponent("preview"), allowsNetwork: true,
+            now: { clock.now })
         preview.automaticallyChecks = true; preview.automaticallyDownloads = true
         await preview.checkIfDue()
         check(previewService.checks == 0, "preview never automatically switches to older stable source")
+        clock.advance(61)
         await preview.check()
         check(preview.phase == .available && previewService.downloads == 0 && !preview.canDownload && !preview.canInstall,
               "preview can view official release without automatic package replacement")
@@ -562,13 +629,16 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         for version in ["0.2.0", "0.3.0"] {
             let upToDateService = FixtureService()
             let upToDate = SoftwareUpdateManager(service: upToDateService, defaults: defaults,
-                currentVersion: version, cacheURL: root.appendingPathComponent(version), allowsNetwork: true)
+                currentVersion: version, cacheURL: root.appendingPathComponent(version), allowsNetwork: true,
+                now: { clock.now })
+            clock.advance(61)
             await upToDate.check()
             check(upToDate.phase == .current && upToDateService.downloads == 0, "same/older release never updates \(version)")
         }
         let isolatedService = FixtureService()
         let isolated = SoftwareUpdateManager(service: isolatedService, defaults: defaults,
-            currentVersion: "0.1.0", cacheURL: root.appendingPathComponent("isolated"), allowsNetwork: false)
+            currentVersion: "0.1.0", cacheURL: root.appendingPathComponent("isolated"), allowsNetwork: false,
+            now: { clock.now })
         isolated.start(); await isolated.check(); await isolated.checkIfDue(); isolated.stop()
         check(isolatedService.checks == 0, "FakeCore/isolated bundle never calls production network")
         manager.stop(); failureManager.stop(); disabled.stop(); preview.stop()
@@ -1092,6 +1162,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         let test70 = fixtureRelease(version: "0.2.1-dev.70", build: 70, branch: "feat/update-channel")
         let test71 = fixtureRelease(version: "0.2.1-dev.71", build: 71, branch: "feat/update-channel")
         let fm = FileManager.default
+        let clock = TestClock()
 
         var suites: [String] = []
         defer { for suite in suites { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) } }
@@ -1113,7 +1184,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
                 currentVersion: version, currentBuild: build,
                 targetURL: root.appendingPathComponent("channel-target-\(name)/KaneoPilot.app"),
                 cacheURL: root.appendingPathComponent("channel-\(name)", isDirectory: true),
-                allowsNetwork: true, requestTermination: requestTermination)
+                allowsNetwork: true, now: { clock.now }, requestTermination: requestTermination)
         }
         func eventually(_ condition: () async -> Bool) async -> Bool {
             let deadline = Date().addingTimeInterval(5)
@@ -1218,6 +1289,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
               && closeDefaults.string(forKey: channelKey) == "stable",
               "closing the channel removes the package and the saved record")
         check(closing.statusText == closeNotice, "closing the channel explains the withdrawal")
+        clock.advance(61)
         await closing.check()
         check(closeService.flags == [.dev, .stable] && closing.release == stable && closing.channelNotice == nil,
               "the next check follows the stable channel only")
@@ -1266,6 +1338,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         await closeCheck.value
         check(gatedClose.release == nil && gatedClose.phase == .idle && gatedClose.errorMessage == nil,
               "a test answer that arrives after the channel was closed is dropped")
+        clock.advance(61)
         await gatedClose.checkIfDue()
         let closeCalls = await closeGate.callCount()
         check(closeCalls == 2 && gatedClose.release == stable && gatedClose.phase == .available,
@@ -1281,6 +1354,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         for _ in 0..<5 { await Task.yield() }
         await openGate.open()
         await openCheck.value
+        clock.advance(61)
         await gatedOpen.checkIfDue()
         let openFound = await eventually { gatedOpen.release == test70 && gatedOpen.phase == .available }
         check(openFound, "a stable answer received after the channel was opened is dropped for a check with test builds")
@@ -1324,6 +1398,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         switching.automaticallyDownloads = false
         await switching.check()
         check(switchService.flags == [.stable] && switching.release == stable, "the switch fixture starts on the stable channel")
+        clock.advance(61)
         switching.channel = .dev
         let switched = await eventually { switchService.flags == [.stable, .dev] && switching.release == test70 }
         check(switched && switching.phase == .available, "turning the channel on looks for test builds at once")
@@ -1332,6 +1407,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         check(switchService.flags == [.stable, .dev], "setting the same value again does not check again")
         switching.channel = .stable
         check(switching.release == nil && switching.phase == .idle, "closing withdraws the offered test build")
+        clock.advance(61)
         await switching.checkIfDue()
         check(switchService.flags == [.stable, .dev, .stable] && switching.release == stable,
               "after closing, the next due check finds the stable release again")
@@ -1411,6 +1487,1205 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         await current.check()
         check(current.phase == .current && !fm.fileExists(atPath: oldFolder.path) && fm.fileExists(atPath: currentJob.path),
               "an installed version's package is removed once nothing newer exists")
+    }
+
+    // MARK: - Static update index (KP-U03)
+
+    private struct FeedFixture {
+        let index: SoftwareUpdateIndex
+        let indexData: Data
+        let manifests: [URL: Data]
+
+        static func load() throws -> FeedFixture {
+            guard let path = ProcessInfo.processInfo.environment["KANPILOT_UPDATE_FEED"], path.hasPrefix("/") else {
+                throw SoftwareUpdateError.invalid("缺少 KANPILOT_UPDATE_FEED（共享索引夹具的绝对路径）")
+            }
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            let fixture = root["_fixture"] as! [String: Any]
+            var manifests: [URL: Data] = [:]
+            for item in fixture["test_manifests"] as! [[String: Any]] {
+                let tag = item["tag_name"] as! String
+                let text = item["text"] as! String
+                manifests[SoftwareUpdateSource.assetURL(tag: tag, name: "manifest.json")] = Data(text.utf8)
+            }
+            return FeedFixture(index: try SoftwareUpdateIndex(data: data), indexData: data, manifests: manifests)
+        }
+    }
+
+    private static func feedVariant(_ fixture: FeedFixture,
+                                    _ change: (inout [String: Any]) -> Void) throws -> Data {
+        var root = try JSONSerialization.jsonObject(with: fixture.indexData) as! [String: Any]
+        change(&root)
+        return try JSONSerialization.data(withJSONObject: root)
+    }
+
+    private static func changeChannel(_ root: inout [String: Any], _ name: String,
+                                      _ change: (inout [String: Any]) -> Void) {
+        var channels = root["channels"] as! [String: Any]
+        var entry = channels[name] as! [String: Any]
+        change(&entry)
+        channels[name] = entry
+        root["channels"] = channels
+    }
+
+    private final class FeedTransport: SoftwareUpdateTransport, @unchecked Sendable {
+        var indexData: Data?
+        var indexFailure: Error?
+        var manifests: [URL: Data]
+        var failures: [URL: Error] = [:]
+        var manifestMutations: [URL: (inout Data) -> Void] = [:]
+        var latestObject: [String: Any]?
+        var listEntries: [Any]?
+        private(set) var indexRequests = 0
+        private(set) var requested: [URL] = []
+        private(set) var downloads = 0
+        var apiRequests: Int { requested.filter { $0.host == "api.github.com" }.count }
+
+        init(indexData: Data? = nil, manifests: [URL: Data] = [:]) {
+            self.indexData = indexData
+            self.manifests = manifests
+        }
+
+        func data(from url: URL, maximumSize: Int) async throws -> Data {
+            if url == SoftwareUpdateSource.updateIndexURL {
+                indexRequests += 1
+                if let indexFailure { throw indexFailure }
+                guard let indexData else { throw SoftwareUpdateError.invalid("fixture index missing") }
+                guard indexData.count <= maximumSize else {
+                    throw SoftwareUpdateError.invalid("更新索引超过大小限制")
+                }
+                return indexData
+            }
+            requested.append(url)
+            if let failure = failures[url] { throw failure }
+            if let manifest = manifests[url] {
+                var data = manifest
+                manifestMutations[url]?(&data)
+                return data
+            }
+            if url == SoftwareUpdateSource.latestURL, let latestObject { return try json(latestObject) }
+            if url == SoftwareUpdateSource.releaseListURL, let listEntries {
+                return try JSONSerialization.data(withJSONObject: listEntries)
+            }
+            throw SoftwareUpdateError.invalid("unexpected metadata URL")
+        }
+
+        func download(from url: URL, to destination: URL, expectedSize: Int64,
+                      progress: @escaping @Sendable (Double) -> Void) async throws {
+            downloads += 1
+            throw SoftwareUpdateError.invalid("the feed transport never downloads")
+        }
+    }
+
+    private final class ScriptedService: SoftwareUpdateServing, @unchecked Sendable {
+        enum Outcome {
+            case result(SoftwareUpdateCheckResult)
+            case failure(Error)
+        }
+
+        private let lock = NSLock()
+        private var outcomes: [Outcome]
+        private var recorded: [SoftwareUpdateCheckRequest] = []
+        private(set) var downloads = 0
+
+        init(_ outcomes: [Outcome]) { self.outcomes = outcomes }
+
+        var requests: [SoftwareUpdateCheckRequest] {
+            lock.lock(); defer { lock.unlock() }
+            return recorded
+        }
+
+        func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+            lock.lock()
+            recorded.append(request)
+            let outcome = outcomes.count > 1 ? outcomes.removeFirst() : outcomes.first
+            lock.unlock()
+            guard let outcome else { throw SoftwareUpdateError.transport("scripted fixture has no outcome") }
+            switch outcome {
+            case .result(let result): return result
+            case .failure(let error): throw error
+            }
+        }
+
+        func download(_ release: SoftwareRelease, cacheDirectory: URL,
+                      progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+            lock.lock(); downloads += 1; lock.unlock()
+            let package = release.packageURL(in: cacheDirectory)
+            try FileManager.default.createDirectory(at: package.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try packageBytes.write(to: package)
+            progress(1)
+            return package
+        }
+    }
+
+    /// First check offers a candidate, later checks fail, and a download is held so status text is observable.
+    private actor HeldDownloadCandidateService: SoftwareUpdateServing {
+        let release: SoftwareRelease
+        let failure: SoftwareUpdateCheckFailure
+        private var checks = 0
+        private var started = false
+        private var held: CheckedContinuation<Void, Never>?
+
+        init(release: SoftwareRelease, failure: SoftwareUpdateCheckFailure) {
+            self.release = release
+            self.failure = failure
+        }
+
+        func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+            checks += 1
+            if checks == 1 { return SoftwareUpdateCheckResult(candidate: release, source: .index) }
+            throw failure
+        }
+
+        func download(_ release: SoftwareRelease, cacheDirectory: URL,
+                      progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+            started = true
+            await withCheckedContinuation { held = $0 }
+            let package = release.packageURL(in: cacheDirectory)
+            try FileManager.default.createDirectory(at: package.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try packageBytes.write(to: package)
+            progress(1)
+            return package
+        }
+
+        func hasStarted() -> Bool { started }
+        func releaseDownload() { held?.resume(); held = nil }
+    }
+
+    private actor CancellingService: SoftwareUpdateServing {
+        private var started = false
+        func hasStarted() -> Bool { started }
+        func check(_ request: SoftwareUpdateCheckRequest) async throws -> SoftwareUpdateCheckResult {
+            started = true
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+            throw SoftwareUpdateError.transport("the cancelled check must not finish")
+        }
+        func download(_ release: SoftwareRelease, cacheDirectory: URL,
+                      progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+            throw SoftwareUpdateError.invalid("the cancelling service never downloads")
+        }
+    }
+
+    /// Test-only URLProtocol responses for the real transport: statuses, headers, body bounds and redirects.
+    private final class StubURLProtocolState: @unchecked Sendable {
+        static let shared = StubURLProtocolState()
+        private let lock = NSLock()
+        private var responses: [String: (Int, [String: String], Data)] = [:]
+        private var redirects: [String: URL] = [:]
+
+        func reset() {
+            lock.lock(); responses = [:]; redirects = [:]; lock.unlock()
+        }
+        func respond(_ url: URL, status: Int, headers: [String: String] = [:], body: Data) {
+            lock.lock(); responses[url.absoluteString] = (status, headers, body); lock.unlock()
+        }
+        func redirect(_ url: URL, to target: URL) {
+            lock.lock(); redirects[url.absoluteString] = target; lock.unlock()
+        }
+        func response(for url: URL) -> (Int, [String: String], Data)? {
+            lock.lock(); defer { lock.unlock() }
+            return responses[url.absoluteString]
+        }
+        func redirectTarget(for url: URL) -> URL? {
+            lock.lock(); defer { lock.unlock() }
+            return redirects[url.absoluteString]
+        }
+    }
+
+    private final class StubURLProtocol: URLProtocol {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            let state = StubURLProtocolState.shared
+            if let target = state.redirectTarget(for: url) {
+                let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                               headerFields: ["Location": target.absoluteString])!
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+                return
+            }
+            guard let (status, headers, body) = state.response(for: url) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
+            }
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                           headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    private static func stubConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 10
+        configuration.httpShouldSetCookies = false
+        return configuration
+    }
+
+    private static func invalidMessage(_ error: Error) -> String? {
+        guard let updateError = error as? SoftwareUpdateError,
+              case .invalid(let message) = updateError else { return nil }
+        return message
+    }
+
+    /// A8: the production transport's explicit URLError mapping, redirect rule and bounded error body.
+    static func transportChecks() async throws {
+        let state = StubURLProtocolState.shared
+        state.reset()
+        defer { state.reset() }
+
+        check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.serverCertificateUntrusted), redirectRejected: false))?.contains("证书") == true,
+            "a certificate failure maps to an invalid source error")
+        check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.serverCertificateHasBadDate), redirectRejected: false))?.contains("证书") == true,
+            "an expired certificate maps to the same invalid source error")
+        check(Self.invalidMessage(GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.timedOut), redirectRejected: true))?.contains("重定向") == true,
+            "a rejected redirect wins over a URLError")
+        if case .network(let code)? = GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.timedOut), redirectRejected: false) as? SoftwareUpdateError {
+            check(code == .timedOut, "a connectivity failure maps to network")
+        } else {
+            check(false, "a connectivity failure maps to network")
+        }
+        check((GitHubSoftwareUpdateTransport.mappedURLError(
+            URLError(.cancelled), redirectRejected: false) as? CancellationError) != nil,
+            "cancellation stays cancellation")
+
+        let redirectError = GitHubSoftwareUpdateTransport.responseError(
+            status: 302, headers: [:], body: "", redirectRejected: true)!
+        check(Self.invalidMessage(redirectError)?.contains("重定向") == true,
+              "a rejected 302 is named as a redirect source error, not HTTP 302")
+        if case .http(let status, _, _)? = GitHubSoftwareUpdateTransport.responseError(
+            status: 302, headers: [:], body: "", redirectRejected: false) as? SoftwareUpdateError {
+            check(status == 302, "a non-rejected 302 keeps its HTTP form")
+        } else {
+            check(false, "a non-rejected 302 keeps its HTTP form")
+        }
+
+        // The redirect delegate itself: foreign targets are refused, allowed ones lose credentials.
+        let delegate = SoftwareUpdateRedirectDelegate()
+        let session = URLSession(configuration: .ephemeral)
+        let task = URLSession.shared.dataTask(with: SoftwareUpdateSource.latestURL)
+        let redirectResponse = HTTPURLResponse(url: SoftwareUpdateSource.latestURL, statusCode: 302,
+                                               httpVersion: "HTTP/1.1", headerFields: [:])!
+        var forwarded: URLRequest?
+        delegate.urlSession(session, task: task, willPerformHTTPRedirection: redirectResponse,
+                            newRequest: URLRequest(url: URL(string: "https://example.com/steal")!)) {
+            forwarded = $0
+        }
+        check(forwarded == nil && delegate.wasRejected, "a foreign redirect hop is rejected")
+        let allowedDelegate = SoftwareUpdateRedirectDelegate()
+        var allowedRequest = URLRequest(url: SoftwareUpdateSource.assetURL(tag: "v0.6.0", name: "manifest.json"))
+        allowedRequest.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+        var forwardedAllowed: URLRequest?
+        allowedDelegate.urlSession(session, task: task, willPerformHTTPRedirection: redirectResponse,
+                                   newRequest: allowedRequest) { forwardedAllowed = $0 }
+        check(forwardedAllowed != nil && forwardedAllowed?.value(forHTTPHeaderField: "Authorization") == nil,
+              "an allowed redirect drops credentials")
+
+        // A normal 200 metadata response must not be mistaken for a redirect failure.
+        let successBody = Data("{\"ok\":true}".utf8)
+        state.respond(SoftwareUpdateSource.latestURL, status: 200, body: successBody)
+        let transport = GitHubSoftwareUpdateTransport(sessionConfiguration: { Self.stubConfiguration() })
+        let successData = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
+        check(successData == successBody, "a normal 200 response is returned without a redirect error")
+
+        // A real transport with injected URLProtocol: 4 KiB error body and only the allowed limit headers.
+        state.respond(SoftwareUpdateSource.latestURL, status: 403,
+                      headers: ["Retry-After": "30", "X-RateLimit-Remaining": "0",
+                                "X-RateLimit-Reset": "1800000120", "Date": "Fri, 15 Jan 2027 08:00:00 GMT",
+                                "X-Secret": "leak"],
+                      body: Data(repeating: UInt8(ascii: "x"), count: 5000))
+        do {
+            _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
+            check(false, "a 403 response must throw")
+        } catch {
+            guard let updateError = error as? SoftwareUpdateError,
+                  case .http(let status, let headers, let body) = updateError else {
+                check(false, "a 403 response is a structured HTTP error"); return
+            }
+            check(status == 403 && body.utf8.count == 4096, "the 403 body is bounded to 4 KiB")
+            check(Set(headers.keys) == Set(["retry-after", "x-ratelimit-remaining", "x-ratelimit-reset", "date"]),
+                  "only the allowed rate-limit headers survive filtering")
+        }
+
+        state.reset()
+        state.respond(SoftwareUpdateSource.latestURL, status: 200,
+                      body: Data(repeating: UInt8(ascii: "y"), count: 100))
+        do {
+            _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 32)
+            check(false, "an oversize metadata body must throw")
+        } catch {
+            check(Self.invalidMessage(error)?.contains("大小限制") == true,
+                  "an oversize metadata body is an invalid error")
+        }
+
+        state.reset()
+        state.redirect(SoftwareUpdateSource.latestURL, to: URL(string: "https://example.com/steal")!)
+        do {
+            _ = try await transport.data(from: SoftwareUpdateSource.latestURL, maximumSize: 1024)
+            check(false, "a rejected redirect must throw")
+        } catch {
+            check(Self.invalidMessage(error)?.contains("重定向") == true,
+                  "a rejected redirect from the session is a redirect source error")
+        }
+    }
+
+    /// A6: the shared v1 fixture drives both channels, drafts/test tags are rejected, and an index
+    /// success never touches the anonymous API.
+    static func staticIndexServiceChecks() async throws {
+        let fixture = try FeedFixture.load()
+        let clock = TestClock()
+        check(fixture.index.stable?.release.tagName == "v0.6.0"
+              && fixture.index.dev?.release.tagName == "v0.6.2-dev.551", "shared v1 fixture has both channel entries")
+        for entry in [fixture.index.stable, fixture.index.dev].compactMap({ $0 }) {
+            guard let asset = entry.manifestAsset, let data = fixture.manifests[asset.downloadURL] else {
+                check(false, "shared fixture has manifest bytes for \(entry.release.tagName)"); return
+            }
+            check(Int64(data.count) == asset.size
+                  && SoftwareUpdateIndex.sha256(data) == entry.manifestSHA256
+                  && entry.sourceSHA.count == 40 && entry.manifestSHA256.count == 64
+                  && entry.buildNumber > 0,
+                  "shared fixture manifest size/digest/identity: \(entry.release.tagName)")
+        }
+        let manifests = fixture.manifests
+        func service(_ feed: FeedTransport) -> GitHubSoftwareUpdateService {
+            GitHubSoftwareUpdateService(transport: feed, now: { clock.now })
+        }
+
+        let stableFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let stable = try await service(stableFeed).check(
+            SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+        check(stable.source == .index && stable.candidate?.tag == "v0.6.0", "stable channel reads the stable entry")
+        check(stableFeed.apiRequests == 0 && stableFeed.indexRequests == 1
+              && stableFeed.requested == [SoftwareUpdateSource.assetURL(tag: "v0.6.0", name: "manifest.json")],
+              "index success: no anonymous API, only the winner's manifest")
+
+        let devFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let dev = try await service(devFeed).check(
+            SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.5.0")))
+        check(dev.source == .index && dev.candidate?.tag == "v0.6.2-dev.551", "dev channel picks the higher entry")
+        check(devFeed.apiRequests == 0, "dev index success uses no anonymous API")
+
+        let cooledFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let cooled = try await service(cooledFeed).check(SoftwareUpdateCheckRequest(
+            channel: .stable, installed: try SoftwareVersion("0.5.0"),
+            apiNotBefore: clock.now.addingTimeInterval(600)))
+        check(cooled.source == .index && cooled.candidate?.tag == "v0.6.0" && cooledFeed.apiRequests == 0,
+              "a valid index answers during an API cooldown without probing the API")
+
+        let currentFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let current = try await service(currentFeed).check(
+            SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.6.0")))
+        check(current.candidate == nil && current.source == .index && currentFeed.requested.isEmpty,
+              "a not-newer index candidate never reads its manifest")
+
+        let devCurrentFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let devCurrent = try await service(devCurrentFeed).check(
+            SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.6.2-dev.551")))
+        check(devCurrent.candidate == nil && devCurrentFeed.requested.isEmpty,
+              "an equal dev build is no update and its manifest stays unread")
+
+        let devNullData = try feedVariant(fixture) { root in
+            var channels = root["channels"] as! [String: Any]
+            channels["dev"] = NSNull()
+            root["channels"] = channels
+        }
+        let devNull = FeedTransport(indexData: devNullData, manifests: manifests)
+        let stableFallback = try await service(devNull).check(
+            SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.5.0")))
+        check(stableFallback.candidate?.tag == "v0.6.0", "a null dev entry leaves the stable entry usable")
+
+        let stableNullData = try feedVariant(fixture) { root in
+            var channels = root["channels"] as! [String: Any]
+            channels["stable"] = NSNull()
+            root["channels"] = channels
+        }
+        let devOnlyFeed = FeedTransport(indexData: stableNullData, manifests: manifests)
+        let devOnly = try await service(devOnlyFeed).check(
+            SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.5.0")))
+        check(devOnly.candidate?.tag == "v0.6.2-dev.551", "a null stable entry leaves the dev entry usable")
+        let stableOnNullFeed = FeedTransport(indexData: stableNullData, manifests: manifests)
+        let stableOnNull = try await service(stableOnNullFeed).check(
+            SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+        check(stableOnNull.candidate == nil && stableOnNull.source == .index,
+              "the stable channel offers nothing when the stable entry is null")
+
+        let extra = try feedVariant(fixture) { root in
+            root["future_field"] = ["ignored": true]
+            changeChannel(&root, "stable") { entry in entry["extra"] = 1 }
+        }
+        let extraFeed = FeedTransport(indexData: extra, manifests: manifests)
+        let extraCheck = try await service(extraFeed).check(
+            SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+        check(extraCheck.candidate?.tag == "v0.6.0", "unknown same-schema fields are ignored")
+
+        let testTag = try feedVariant(fixture) { root in
+            changeChannel(&root, "dev") { entry in
+                var release = entry["release"] as! [String: Any]
+                release["tag_name"] = "v0.6.2-test.551"
+                entry["release"] = release
+            }
+        }
+        let testTagFeed = FeedTransport(indexData: testTag, manifests: manifests)
+        await rejectsAsync("index with a -test candidate") {
+            _ = try await service(testTagFeed).check(
+                SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.5.0")))
+        }
+        check(testTagFeed.apiRequests == 0, "a -test index entry never falls back to the API")
+    }
+
+    /// A7/A8: only the fallback-eligible index failures reach the fixed API once; every structural,
+    /// schema, URL or manifest failure stops the check without an API, a different candidate or a download.
+    @MainActor static func staticIndexFailureChecks(root: URL) async throws {
+        let fixture = try FeedFixture.load()
+        let clock = TestClock()
+        let manifests = fixture.manifests
+        func service(_ feed: FeedTransport) -> GitHubSoftwareUpdateService {
+            GitHubSoftwareUpdateService(transport: feed, now: { clock.now })
+        }
+        let apiRelease = fixtureRelease(version: "0.9.0", build: 900)
+        let apiObjects = fixtureObjects(apiRelease)
+        let apiManifestURL = SoftwareUpdateSource.assetURL(tag: apiRelease.tag, name: "manifest.json")
+        var apiManifests = manifests
+        apiManifests[apiManifestURL] = try json(apiObjects.1)
+        let failures: [(String, Error)] = [
+            ("timeout", SoftwareUpdateError.network(.timedOut)),
+            ("404", SoftwareUpdateError.http(status: 404, headers: [:], body: "")),
+            ("403", SoftwareUpdateError.http(status: 403, headers: [:], body: "")),
+            ("408", SoftwareUpdateError.http(status: 408, headers: [:], body: "")),
+            ("410", SoftwareUpdateError.http(status: 410, headers: [:], body: "")),
+            ("429", SoftwareUpdateError.http(status: 429, headers: [:], body: "")),
+            ("500", SoftwareUpdateError.http(status: 500, headers: [:], body: ""))]
+        for (label, failure) in failures {
+            let feed = FeedTransport(manifests: apiManifests)
+            feed.indexFailure = failure
+            feed.latestObject = apiObjects.0
+            feed.listEntries = [apiObjects.0]
+            let result = try await service(feed).check(
+                SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+            check(result.source == .api && result.candidate?.tag == "v0.9.0",
+                  "index \(label) falls back once to the API candidate")
+            check(feed.indexRequests == 1 && feed.apiRequests == 1,
+                  "index \(label): one probe, one stable API request")
+        }
+        let devFeed = FeedTransport(manifests: apiManifests)
+        devFeed.indexFailure = SoftwareUpdateError.network(.timedOut)
+        let devRelease = fixtureRelease(version: "0.9.1-dev.901", build: 901, branch: "dev")
+        let devObjects = fixtureObjects(devRelease)
+        apiManifests[SoftwareUpdateSource.assetURL(tag: devRelease.tag, name: "manifest.json")] = try json(devObjects.1)
+        devFeed.latestObject = apiObjects.0
+        devFeed.listEntries = [devObjects.0, apiObjects.0]
+        devFeed.manifests = apiManifests
+        let devResult = try await service(devFeed).check(
+            SoftwareUpdateCheckRequest(channel: .dev, installed: try SoftwareVersion("0.5.0")))
+        check(devResult.source == .api && devResult.candidate?.tag == devRelease.tag,
+              "dev fallback reads latest and the list and takes the newer release")
+        check(devFeed.indexRequests == 1 && devFeed.apiRequests == 2,
+              "dev fallback: one index probe and two API metadata requests")
+
+        let both = FeedTransport(manifests: apiManifests)
+        both.indexFailure = SoftwareUpdateError.network(.timedOut)
+        both.failures[SoftwareUpdateSource.latestURL] = SoftwareUpdateError.http(status: 500, headers: [:], body: "")
+        do {
+            _ = try await service(both).check(
+                SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+            check(false, "both sources failing must throw")
+        } catch {
+            guard let failure = error as? SoftwareUpdateCheckFailure else {
+                check(false, "both sources failing reports a structured failure"); return
+            }
+            check(failure.fallback != nil && failure.sourceDiagnostics.count == 2
+                  && failure.sourceDiagnostics[0].hasPrefix("静态索引")
+                  && failure.sourceDiagnostics[1].hasPrefix("GitHub API"),
+                  "both source diagnostics are kept, not overwritten")
+            check(both.apiRequests == 1, "a failing API fallback is attempted exactly once")
+        }
+
+        let cancelFeed = FeedTransport()
+        cancelFeed.indexFailure = CancellationError()
+        do {
+            _ = try await service(cancelFeed).check(
+                SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+            check(false, "cancellation must propagate")
+        } catch {
+            check(error is CancellationError && cancelFeed.apiRequests == 0,
+                  "cancellation never starts the API fallback")
+        }
+
+        let blocked = FeedTransport()
+        blocked.indexFailure = SoftwareUpdateError.network(.timedOut)
+        do {
+            _ = try await service(blocked).check(SoftwareUpdateCheckRequest(
+                channel: .stable, installed: try SoftwareVersion("0.5.0"),
+                apiNotBefore: clock.now.addingTimeInterval(300)))
+            check(false, "a cooled-down API must not answer the fallback")
+        } catch {
+            guard let failure = error as? SoftwareUpdateCheckFailure else {
+                check(false, "cooled-down fallback reports a structured failure"); return
+            }
+            check(failure.skippedFallback && failure.apiNotBefore != nil && blocked.apiRequests == 0,
+                  "an active API cooldown skips the probe and keeps the index error")
+        }
+
+        // Structural and schema failures never fall back.
+        let bodyTooLong = String(repeating: "中", count: 6000)
+        // JSONSerialization renders Swift Double 1.0 as "1"; build the real raw 1.0 payload by bytes.
+        let rawIndexText = String(decoding: fixture.indexData, as: UTF8.self)
+        let schemaFloatOneText = rawIndexText.replacingOccurrences(
+            of: "\"schema_version\": 1", with: "\"schema_version\": 1.0")
+        check(schemaFloatOneText.contains("\"schema_version\": 1.0"),
+              "the raw schema-version 1.0 payload is really constructed")
+        let schemaFloatOneData = Data(schemaFloatOneText.utf8)
+        let variants: [(String, Data)] = [
+            ("bad json", Data("{".utf8)),
+            ("schema bool", try feedVariant(fixture) { $0["schema_version"] = true }),
+            ("schema float", try feedVariant(fixture) { $0["schema_version"] = 1.5 }),
+            ("schema float one", schemaFloatOneData),
+            ("schema 2", try feedVariant(fixture) { $0["schema_version"] = 2 }),
+            ("repository", try feedVariant(fixture) { $0["repository"] = "Other/Repo" }),
+            ("generated_at", try feedVariant(fixture) { $0["generated_at"] = "2026-12-07 02:30:00" }),
+            ("generated_at calendar", try feedVariant(fixture) { $0["generated_at"] = "2026-99-99T99:99:99Z" }),
+            ("channels missing", try feedVariant(fixture) { root in
+                var channels = root["channels"] as! [String: Any]
+                channels.removeValue(forKey: "dev")
+                root["channels"] = channels
+            }),
+            ("both null", try feedVariant(fixture) { root in
+                root["channels"] = ["stable": NSNull(), "dev": NSNull()]
+            }),
+            ("stable tag shape", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["tag_name"] = "v0.6.0-dev.1"
+                    entry["release"] = release
+                }
+            }),
+            ("dev tag shape", try feedVariant(fixture) { root in
+                changeChannel(&root, "dev") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["tag_name"] = "v0.6.2"
+                    entry["release"] = release
+                }
+            }),
+            ("draft", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["draft"] = true
+                    entry["release"] = release
+                }
+            }),
+            ("stable prerelease", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["prerelease"] = true
+                    entry["release"] = release
+                }
+            }),
+            ("foreign page", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["html_url"] = "https://github.com/other/repo/releases/tag/v0.6.0"
+                    entry["release"] = release
+                }
+            }),
+            ("long body", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["body"] = bodyTooLong
+                    entry["release"] = release
+                }
+            }),
+            ("three assets", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    release["assets"] = Array((release["assets"] as! [[String: Any]]).prefix(3))
+                    entry["release"] = release
+                }
+            }),
+            ("duplicate asset", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    var assets = release["assets"] as! [[String: Any]]
+                    assets[1]["name"] = assets[0]["name"]
+                    release["assets"] = assets
+                    entry["release"] = release
+                }
+            }),
+            ("foreign asset url", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    var assets = release["assets"] as! [[String: Any]]
+                    assets[0]["browser_download_url"] = "https://example.com/file"
+                    release["assets"] = assets
+                    entry["release"] = release
+                }
+            }),
+            ("zero asset size", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    var assets = release["assets"] as! [[String: Any]]
+                    assets[0]["size"] = 0
+                    release["assets"] = assets
+                    entry["release"] = release
+                }
+            }),
+            ("bool asset size", try feedVariant(fixture) { root in
+                changeChannel(&root, "stable") { entry in
+                    var release = entry["release"] as! [String: Any]
+                    var assets = release["assets"] as! [[String: Any]]
+                    assets[0]["size"] = true
+                    release["assets"] = assets
+                    entry["release"] = release
+                }
+            }),
+            ("oversize index", Data(repeating: 32, count: SoftwareUpdateSource.indexLimit + 1))]
+        for (label, data) in variants {
+            let feed = FeedTransport(indexData: data, manifests: manifests)
+            do {
+                _ = try await service(feed).check(
+                    SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+                check(false, "invalid index must fail: \(label)")
+            } catch {
+                check(feed.apiRequests == 0 && feed.requested.isEmpty,
+                      "invalid index stops before the API and any manifest: \(label)")
+            }
+        }
+
+        // Transport-level certificate, redirect and oversize failures are never a fallback reason.
+        let nonFallback: [(String, Error)] = [
+            ("certificate", SoftwareUpdateError.invalid("更新来源证书校验失败")),
+            ("redirect", SoftwareUpdateError.invalid("更新来源重定向不符合白名单")),
+            ("oversize", SoftwareUpdateError.invalid("更新索引超过 512 KiB")),
+            ("302", SoftwareUpdateError.http(status: 302, headers: [:], body: ""))]
+        for (label, failure) in nonFallback {
+            let feed = FeedTransport(manifests: apiManifests)
+            feed.indexFailure = failure
+            feed.latestObject = apiObjects.0
+            do {
+                _ = try await service(feed).check(
+                    SoftwareUpdateCheckRequest(channel: .stable, installed: try SoftwareVersion("0.5.0")))
+                check(false, "non-fallback index error must fail: \(label)")
+            } catch {
+                check(feed.apiRequests == 0, "an invalid index never reaches the API: \(label)")
+            }
+        }
+
+        // Manifest size, digest and channel failures stay on the index source with no fallback.
+        let sizeData = try feedVariant(fixture) { root in
+            changeChannel(&root, "stable") { entry in
+                var release = entry["release"] as! [String: Any]
+                var assets = release["assets"] as! [[String: Any]]
+                for index in assets.indices where assets[index]["name"] as? String == "manifest.json" {
+                    assets[index]["size"] = (assets[index]["size"] as! Int) + 1
+                }
+                release["assets"] = assets
+                entry["release"] = release
+            }
+        }
+        let digestFeed = FeedTransport(indexData: fixture.indexData, manifests: manifests)
+        let stableManifestURL = SoftwareUpdateSource.assetURL(tag: "v0.6.0", name: "manifest.json")
+        digestFeed.manifestMutations[stableManifestURL] = { data in
+            if !data.isEmpty { data[0] = data[0] &+ 1 }
+        }
+        var badDevManifest = try JSONSerialization.jsonObject(
+            with: manifests[SoftwareUpdateSource.assetURL(tag: "v0.6.2-dev.551", name: "manifest.json")]!) as! [String: Any]
+        badDevManifest["channel"] = "stable"
+        var mismatchManifests = manifests
+        mismatchManifests[SoftwareUpdateSource.assetURL(tag: "v0.6.2-dev.551", name: "manifest.json")] =
+            try JSONSerialization.data(withJSONObject: badDevManifest)
+        let wrongSource = try feedVariant(fixture) { root in
+            changeChannel(&root, "stable") { entry in entry["source_sha"] = String(repeating: "b", count: 40) }
+        }
+        let wrongBuild = try feedVariant(fixture) { root in
+            changeChannel(&root, "stable") { entry in entry["build_number"] = 501 }
+        }
+        let manifestCases: [(String, FeedTransport, SoftwareUpdateChannel)] = [
+            ("manifest size", FeedTransport(indexData: sizeData, manifests: manifests), .stable),
+            ("manifest digest", digestFeed, .stable),
+            ("manifest channel", FeedTransport(indexData: fixture.indexData, manifests: mismatchManifests), .dev),
+            ("index source sha", FeedTransport(indexData: wrongSource, manifests: manifests), .stable),
+            ("index build number", FeedTransport(indexData: wrongBuild, manifests: manifests), .stable)]
+        for (label, feed, channel) in manifestCases {
+            do {
+                _ = try await service(feed).check(
+                    SoftwareUpdateCheckRequest(channel: channel, installed: try SoftwareVersion("0.5.0")))
+                check(false, "manifest failure must stop the check: \(label)")
+            } catch {
+                guard let failure = error as? SoftwareUpdateCheckFailure else {
+                    check(false, "manifest failure is structured: \(label)"); return
+                }
+                check(failure.primary.source == .manifest && feed.apiRequests == 0,
+                      "manifest failure never falls back to the API: \(label)")
+            }
+        }
+        let downloadGuard = ScriptedService([.failure(SoftwareUpdateCheckFailure(
+            primary: .init(source: .manifest, kind: .invalid, status: nil, notBefore: nil,
+                           detail: "更新清单摘要与索引不一致", allowsFallback: false),
+            fallback: nil, apiNotBefore: nil, skippedFallback: false))])
+        let suite = "local.kaneopilot.update-index-failure.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = SoftwareUpdateManager(service: downloadGuard, installer: FixtureInstaller(),
+            defaults: defaults, currentVersion: "0.5.0", currentBuild: "5",
+            targetURL: root.appendingPathComponent("index-failure/KaneoPilot.app"),
+            cacheURL: root.appendingPathComponent("index-failure"), allowsNetwork: true,
+            now: { clock.now }, requestTermination: { })
+        await manager.check()
+        check(manager.release == nil && manager.errorMessage != nil && downloadGuard.downloads == 0,
+              "a failed check never starts an automatic download")
+        manager.stop()
+    }
+
+    /// A9: rate-limit classification, recovery-time correction and the persisted schedules.
+    @MainActor static func staticIndexSchedulingChecks(root: URL) async throws {
+        let clock = TestClock()
+        let moment = clock.now
+        func httpDate(_ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "GMT")
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            return formatter.string(from: date)
+        }
+        func failure(_ apiError: SoftwareUpdateError, channel: SoftwareUpdateChannel = .stable,
+                     installed: String = "0.5.0") async throws -> SoftwareUpdateCheckFailure {
+            let feed = FeedTransport()
+            feed.indexFailure = SoftwareUpdateError.network(.timedOut)
+            feed.failures[SoftwareUpdateSource.latestURL] = apiError
+            do {
+                _ = try await GitHubSoftwareUpdateService(transport: feed, now: { clock.now })
+                    .check(SoftwareUpdateCheckRequest(channel: channel, installed: try SoftwareVersion(installed)))
+                throw SoftwareUpdateError.invalid("expected the API to fail")
+            } catch let failure as SoftwareUpdateCheckFailure {
+                return failure
+            } catch {
+                throw error
+            }
+        }
+
+        let reset = Int(moment.addingTimeInterval(120).timeIntervalSince1970)
+        let primary = try await failure(.http(status: 403, headers: [
+            "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset), "date": httpDate(moment)],
+            body: #"{"message":"API rate limit exceeded"}"#))
+        check(primary.fallback?.kind == .rateLimited && primary.apiNotBefore == moment.addingTimeInterval(125),
+              "403 with Remaining=0 is a primary limit and reset+5s is the recovery")
+        let corrected = try await failure(.http(status: 403, headers: [
+            "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset),
+            "date": httpDate(moment.addingTimeInterval(30))], body: ""))
+        check(corrected.apiNotBefore == moment.addingTimeInterval(155),
+              "the server Date offset corrects an absolute reset time")
+
+        let secondary = try await failure(.http(status: 403, headers: ["retry-after": "30"], body: ""))
+        check(secondary.fallback?.kind == .secondaryRateLimit
+              && secondary.apiNotBefore == moment.addingTimeInterval(60),
+              "403 with Retry-After is a secondary limit and the 60-second persisted minimum applies")
+        let secondaryBody = try await failure(.http(status: 403, headers: [:],
+                                                    body: #"{"message":"You have exceeded a secondary rate limit"}"#))
+        check(secondaryBody.fallback?.kind == .secondaryRateLimit, "explicit secondary-limit JSON is recognised")
+        let bodyOnly = try await failure(.http(status: 403, headers: [:],
+                                               body: #"{"message":"API rate limit exceeded"}"#))
+        check(bodyOnly.fallback?.kind == .rateLimited && bodyOnly.apiNotBefore == moment.addingTimeInterval(900),
+              "the explicit rate-limit body alone is a primary limit with the fifteen-minute pause")
+        let limited = try await failure(.http(status: 429, headers: [:], body: ""))
+        check(limited.fallback?.kind == .secondaryRateLimit && limited.fallback?.notBefore == nil
+              && limited.apiNotBefore == moment.addingTimeInterval(900),
+              "429 without a valid time hides the clock but still pauses the API for fifteen minutes")
+        let retryDate = try await failure(.http(status: 429,
+                                                headers: ["retry-after": httpDate(moment.addingTimeInterval(90))],
+                                                body: ""))
+        check(retryDate.apiNotBefore == moment.addingTimeInterval(95), "an HTTP-date Retry-After is accepted")
+        let denied = try await failure(.http(status: 403, headers: [:], body: "Forbidden"))
+        check(denied.fallback?.kind == .accessDenied && denied.apiNotBefore == nil,
+              "a plain 403 is access denied, never a quota limit")
+        let expired = try await failure(.http(status: 403, headers: [
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Int(moment.addingTimeInterval(-30).timeIntervalSince1970))], body: ""))
+        check(expired.fallback?.notBefore == nil && expired.apiNotBefore == moment.addingTimeInterval(900),
+              "an expired reset time hides the clock and falls back to the fifteen-minute pause")
+        let invalid = try await failure(.http(status: 403, headers: [
+            "x-ratelimit-remaining": "0", "x-ratelimit-reset": "soon"], body: ""))
+        check(invalid.fallback?.notBefore == nil && invalid.apiNotBefore == moment.addingTimeInterval(900),
+              "an invalid reset time hides the clock and falls back to the fifteen-minute pause")
+        let both = try await failure(.http(status: 403, headers: [
+            "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset), "retry-after": "300"], body: ""))
+        check(both.apiNotBefore == moment.addingTimeInterval(305), "the later of several limits wins")
+        let short = try await failure(.http(status: 429, headers: ["retry-after": "1"], body: ""))
+        check(short.apiNotBefore == moment.addingTimeInterval(60), "a short wait is clamped to 60 s")
+        let long = try await failure(.http(status: 429, headers: ["retry-after": "200000"], body: ""))
+        check(long.apiNotBefore == moment.addingTimeInterval(24 * 3600), "a long wait is clamped to 24 h")
+
+        // Manager schedules.
+        let release = fixtureRelease(version: "0.9.0", build: 900)
+        let success = SoftwareUpdateCheckResult(candidate: release, source: .index)
+        let unavailable = SoftwareUpdateCheckFailure(
+            primary: .init(source: .api, kind: .unavailable, status: nil, notBefore: nil,
+                           detail: "更新来源暂不可用", allowsFallback: true),
+            fallback: nil, apiNotBefore: nil, skippedFallback: false)
+        func makeManager(_ name: String, _ service: any SoftwareUpdateServing,
+                         defaults: UserDefaults? = nil,
+                         version: String = "0.5.0", build: String = "5") -> SoftwareUpdateManager {
+            SoftwareUpdateManager(service: service, installer: FixtureInstaller(),
+                defaults: defaults ?? UserDefaults(suiteName: "local.kaneopilot.update-schedule-\(UUID().uuidString)")!,
+                currentVersion: version, currentBuild: build,
+                targetURL: root.appendingPathComponent("schedule-\(name)/KaneoPilot.app"),
+                cacheURL: root.appendingPathComponent("schedule-\(name)"), allowsNetwork: true,
+                now: { clock.now }, requestTermination: { })
+        }
+
+        let successService = ScriptedService([.result(success)])
+        let successManager = makeManager("success", successService)
+        successManager.automaticallyDownloads = false
+        await successManager.check()
+        check(successManager.nextAutomaticCheckAt == clock.now.addingTimeInterval(SoftwareUpdateManager.checkInterval),
+              "a successful check schedules the next one six hours later")
+        check(successService.requests.count == 1, "the first check ran once")
+        await successManager.check()
+        check(successService.requests.count == 1, "a second manual check inside 60 s is refused")
+        clock.advance(60)
+        await successManager.check()
+        check(successService.requests.count == 2, "the 60-second manual gate opens exactly at 60 s")
+        successManager.stop()
+
+        let failureService = ScriptedService([.failure(unavailable), .result(success), .result(success)])
+        let failureManager = makeManager("failure", failureService)
+        failureManager.automaticallyDownloads = false
+        await failureManager.check()
+        check(failureManager.nextAutomaticCheckAt == clock.now.addingTimeInterval(SoftwareUpdateManager.failureRetryInterval),
+              "a complete failure retries after fifteen minutes, not six hours")
+        clock.advance(SoftwareUpdateManager.failureRetryInterval - 1)
+        await failureManager.checkIfDue()
+        check(failureService.requests.count == 1, "the failure retry is not due early")
+        clock.advance(2)
+        await failureManager.checkIfDue()
+        check(failureService.requests.count == 2 && failureManager.phase == .available,
+              "the failure retry runs at fifteen minutes and can recover")
+        failureManager.stop()
+
+        // Persistence: the cooldown, the manual gate and the next automatic time survive a restart.
+        let suite = "local.kaneopilot.update-schedule-persist.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let started = clock.now
+        let rateLimited = SoftwareUpdateCheckFailure(
+            primary: .init(source: .index, kind: .unavailable, status: nil, notBefore: nil,
+                           detail: "更新来源暂时无法连接", allowsFallback: true),
+            fallback: .init(source: .api, kind: .rateLimited, status: 403,
+                            notBefore: started.addingTimeInterval(300), detail: "GitHub API 请求额度已用完",
+                            allowsFallback: true),
+            apiNotBefore: started.addingTimeInterval(300), skippedFallback: false)
+        let persistService = ScriptedService([.failure(rateLimited)])
+        let first = makeManager("persist-a", persistService, defaults: defaults)
+        await first.check()
+        check(first.apiNotBefore == started.addingTimeInterval(300)
+              && first.nextManualCheckAt == started.addingTimeInterval(60)
+              && first.nextAutomaticCheckAt == started.addingTimeInterval(900),
+              "the rate-limit cooldown and both schedules are persisted")
+        let restarted = makeManager("persist-b", ScriptedService([.result(success)]), defaults: defaults)
+        check(restarted.apiNotBefore == started.addingTimeInterval(300)
+              && restarted.nextManualCheckAt == started.addingTimeInterval(60),
+              "a restarted App reads the persisted cooldown and gate")
+        // This fixture checks that an index refresh succeeds during the cooldown; keep it on .available.
+        restarted.automaticallyDownloads = false
+        clock.advance(61)
+        await restarted.check()
+        check(restarted.phase == .available && restarted.apiNotBefore == started.addingTimeInterval(300),
+              "an index success is allowed during the API cooldown and keeps it")
+        restarted.stop()
+        first.stop()
+
+        // An API success clears the cooldown; index success must not.
+        let clearSuite = "local.kaneopilot.update-schedule-clear.\(UUID().uuidString)"
+        let clearDefaults = UserDefaults(suiteName: clearSuite)!
+        defer { clearDefaults.removePersistentDomain(forName: clearSuite) }
+        clearDefaults.set(clock.now.addingTimeInterval(300), forKey: "softwareUpdate.apiNotBefore")
+        let clearService = ScriptedService([.result(SoftwareUpdateCheckResult(candidate: release, source: .api))])
+        let clearManager = makeManager("clear", clearService, defaults: clearDefaults)
+        await clearManager.check()
+        check(clearManager.apiNotBefore == nil && clearService.requests.first?.apiNotBefore != nil,
+              "an API success clears the cooldown it was given")
+        clearManager.stop()
+
+        func rateLimit(at date: Date) -> SoftwareUpdateCheckFailure {
+            SoftwareUpdateCheckFailure(
+                primary: .init(source: .index, kind: .unavailable, status: nil, notBefore: nil,
+                               detail: "更新来源暂时无法连接", allowsFallback: true),
+                fallback: .init(source: .api, kind: .rateLimited, status: 403, notBefore: date,
+                                detail: "GitHub API 请求额度已用完", allowsFallback: true),
+                apiNotBefore: date, skippedFallback: false)
+        }
+        let nearNow = clock.now
+        let nearManager = makeManager("clamp-min", ScriptedService([.failure(rateLimit(at: nearNow.addingTimeInterval(1)))]))
+        await nearManager.check()
+        check(nearManager.apiNotBefore == nearNow.addingTimeInterval(SoftwareUpdateManager.minimumWait),
+              "a too-short API pause is extended to the 60-second minimum")
+        nearManager.stop()
+        let farNow = clock.now
+        let farManager = makeManager("clamp-max",
+                                     ScriptedService([.failure(rateLimit(at: farNow.addingTimeInterval(100_000)))]))
+        await farManager.check()
+        check(farManager.apiNotBefore == farNow.addingTimeInterval(SoftwareUpdateManager.maximumWait),
+              "an excessive API pause is capped at 24 hours")
+        farManager.stop()
+
+        // Persisted waits are re-clamped on start: expired values clear, future values are bounded.
+        let staleSuite = "local.kaneopilot.update-schedule-stale.\(UUID().uuidString)"
+        let staleDefaults = UserDefaults(suiteName: staleSuite)!
+        defer { staleDefaults.removePersistentDomain(forName: staleSuite) }
+        staleDefaults.set(clock.now.addingTimeInterval(-10), forKey: "softwareUpdate.nextManualCheckAt")
+        staleDefaults.set(clock.now.addingTimeInterval(-10), forKey: "softwareUpdate.apiNotBefore")
+        let staleManager = makeManager("init-stale", ScriptedService([.result(success)]), defaults: staleDefaults)
+        check(staleManager.nextManualCheckAt == nil && staleManager.apiNotBefore == nil,
+              "expired persisted waits are cleared on start")
+        check(staleDefaults.object(forKey: "softwareUpdate.nextManualCheckAt") == nil
+              && staleDefaults.object(forKey: "softwareUpdate.apiNotBefore") == nil,
+              "cleared waits are removed from the defaults")
+        staleManager.stop()
+
+        let boundedSuite = "local.kaneopilot.update-schedule-bounded.\(UUID().uuidString)"
+        let boundedDefaults = UserDefaults(suiteName: boundedSuite)!
+        defer { boundedDefaults.removePersistentDomain(forName: boundedSuite) }
+        let boundedStart = clock.now
+        boundedDefaults.set(boundedStart.addingTimeInterval(100_000), forKey: "softwareUpdate.nextManualCheckAt")
+        boundedDefaults.set(boundedStart.addingTimeInterval(100_000), forKey: "softwareUpdate.apiNotBefore")
+        let boundedManager = makeManager("init-bounded", ScriptedService([.result(success)]), defaults: boundedDefaults)
+        check(boundedManager.nextManualCheckAt == boundedStart.addingTimeInterval(SoftwareUpdateManager.maximumWait)
+              && boundedManager.apiNotBefore == boundedStart.addingTimeInterval(SoftwareUpdateManager.maximumWait),
+              "future persisted waits are capped at 24 hours on start")
+        boundedManager.stop()
+
+        // Old installs have neither next* key: the first due time derives from the last success/attempt.
+        let successOnlySuite = "local.kaneopilot.update-schedule-migrate-ok.\(UUID().uuidString)"
+        let successOnlyDefaults = UserDefaults(suiteName: successOnlySuite)!
+        defer { successOnlyDefaults.removePersistentDomain(forName: successOnlySuite) }
+        let successOnlyAt = clock.now.addingTimeInterval(-3600)
+        successOnlyDefaults.set(successOnlyAt, forKey: "softwareUpdate.lastCheckedAt")
+        let successOnlyService = ScriptedService([.result(success)])
+        let successOnly = makeManager("migrate-ok", successOnlyService, defaults: successOnlyDefaults)
+        check(successOnly.nextAutomaticCheckAt == successOnlyAt.addingTimeInterval(SoftwareUpdateManager.checkInterval)
+              && successOnly.nextManualCheckAt == nil,
+              "a recent old success stays on the six-hour cadence")
+        await successOnly.checkIfDue()
+        check(successOnlyService.requests.isEmpty, "the migrated success is not due yet")
+        successOnly.stop()
+
+        let attemptOnlySuite = "local.kaneopilot.update-schedule-migrate-due.\(UUID().uuidString)"
+        let attemptOnlyDefaults = UserDefaults(suiteName: attemptOnlySuite)!
+        defer { attemptOnlyDefaults.removePersistentDomain(forName: attemptOnlySuite) }
+        attemptOnlyDefaults.set(clock.now.addingTimeInterval(-7 * 3600), forKey: "softwareUpdate.lastAttemptAt")
+        let attemptOnlyService = ScriptedService([.result(success)])
+        let attemptOnly = makeManager("migrate-due", attemptOnlyService, defaults: attemptOnlyDefaults)
+        await attemptOnly.checkIfDue()
+        check(attemptOnlyService.requests.count == 1,
+              "an old attempt without the new keys is due and runs once")
+        attemptOnly.stop()
+    }
+
+    /// A10: failures never overwrite the last success, keep the candidate/package, and cancellation or
+    /// a stale channel answer cannot write the new state.
+    @MainActor static func staticIndexStateChecks(root: URL) async throws {
+        let clock = TestClock()
+        let newer = fixtureRelease(version: "0.6.0", build: 60)
+        let failure = SoftwareUpdateCheckFailure(
+            primary: .init(source: .api, kind: .unavailable, status: nil, notBefore: nil,
+                           detail: "更新来源暂不可用", allowsFallback: true),
+            fallback: nil, apiNotBefore: nil, skippedFallback: false)
+
+        func makeManager(_ name: String, _ service: any SoftwareUpdateServing,
+                         installer: any SoftwareUpdateInstalling = FixtureInstaller(),
+                         version: String = "0.1.0") -> SoftwareUpdateManager {
+            let suite = "local.kaneopilot.update-state-\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            return SoftwareUpdateManager(service: service, installer: installer,
+                defaults: defaults, currentVersion: version, currentBuild: "10",
+                targetURL: root.appendingPathComponent("state-\(name)/KaneoPilot.app"),
+                cacheURL: root.appendingPathComponent("state-\(name)", isDirectory: true),
+                allowsNetwork: true, now: { clock.now }, requestTermination: { })
+        }
+
+        // Previously current, then a failed check: the old success time stays and is named.
+        let currentService = ScriptedService([.result(SoftwareUpdateCheckResult(candidate: nil, source: .index)),
+                                              .failure(failure)])
+        let current = makeManager("current", currentService, version: "0.6.0")
+        await current.check()
+        let successAt = current.lastCheckedAt
+        check(current.phase == .current && successAt != nil, "the first check is a successful current state")
+        clock.advance(61)
+        await current.check()
+        check(current.phase == .current && current.lastCheckedAt == successAt
+              && current.statusText.contains("本次检查失败，上次成功检查")
+              && current.errorMessage?.contains("检查更新失败") == true,
+              "a later failure keeps and names the previous success instead of claiming current")
+        current.stop()
+
+        // Previously available, then a failure: the candidate and its note survive, no auto download.
+        let availableService = ScriptedService([.result(SoftwareUpdateCheckResult(candidate: newer, source: .index)),
+                                                .failure(failure)])
+        let available = makeManager("available", availableService)
+        available.automaticallyDownloads = false
+        await available.check()
+        check(available.release == newer && available.phase == .available, "the candidate is offered first")
+        clock.advance(61)
+        await available.check()
+        check(available.release == newer && available.phase == .available
+              && available.downloadedPackage == nil && availableService.downloads == 0
+              && available.statusText.contains("上次检查发现的版本"),
+              "a failed check keeps the last candidate and never downloads it as new")
+        available.stop()
+
+        // Previously ready, then a failure: the verified package stays installable.
+        let readyService = ScriptedService([.result(SoftwareUpdateCheckResult(candidate: newer, source: .index)),
+                                            .failure(failure)])
+        let ready = makeManager("ready", readyService)
+        await ready.check()
+        check(ready.phase == .ready && ready.canInstall && ready.downloadedPackage != nil,
+              "the automatic flow reaches a verified package")
+        let package = ready.downloadedPackage!
+        let packageExists = FileManager.default.fileExists(atPath: package.path)
+        clock.advance(61)
+        await ready.check()
+        check(ready.phase == .ready && ready.canInstall && ready.downloadedPackage == package
+              && FileManager.default.fileExists(atPath: package.path) && packageExists,
+              "a failure after ready keeps the verified package installable")
+        ready.stop()
+
+        // A first failure with no previous success must not read as "尚未检查更新".
+        let firstFailureService = ScriptedService([.failure(failure)])
+        let firstFailure = makeManager("first-failure", firstFailureService)
+        await firstFailure.check()
+        check(firstFailure.phase == .idle && firstFailure.checkFailed && firstFailure.lastCheckedAt == nil
+              && firstFailure.statusText == "本次检查失败，尚未成功检查过"
+              && firstFailure.automaticRetryAt != nil,
+              "a first check failure names itself instead of saying it never checked")
+        firstFailure.stop()
+
+        // The same identity with changed notes keeps the downloaded, verified package.
+        func withNotes(_ release: SoftwareRelease, _ notes: String) -> SoftwareRelease {
+            SoftwareRelease(version: release.version, tag: release.tag, sourceSHA: release.sourceSHA,
+                            buildNumber: release.buildNumber, name: release.name, size: release.size,
+                            sha256: release.sha256, signatureSHA256: release.signatureSHA256,
+                            downloadURL: release.downloadURL, pageURL: release.pageURL, notes: notes,
+                            channel: release.channel, branch: release.branch)
+        }
+        let notesService = ScriptedService([
+            .result(SoftwareUpdateCheckResult(candidate: newer, source: .index)),
+            .result(SoftwareUpdateCheckResult(candidate: withNotes(newer, "新的公开说明，仅正文变化"), source: .index))])
+        let notesManager = makeManager("notes", notesService)
+        await notesManager.check()
+        let verifiedPackage = notesManager.downloadedPackage
+        check(notesManager.phase == .ready && verifiedPackage != nil && notesService.downloads == 1,
+              "the notes fixture reaches a verified package")
+        clock.advance(61)
+        await notesManager.check()
+        check(notesManager.phase == .ready && notesManager.downloadedPackage == verifiedPackage
+              && notesManager.release?.notes == "新的公开说明，仅正文变化" && notesService.downloads == 1,
+              "an identity-equal candidate with new notes stays ready and does not download again")
+        notesManager.stop()
+
+        // Narrowing the channel clears a failure that belonged to the withdrawn candidate.
+        let discardCandidate = fixtureRelease(version: "0.6.0-dev.60", build: 60, branch: "dev")
+        let discardService = ScriptedService([
+            .result(SoftwareUpdateCheckResult(candidate: discardCandidate, source: .index)),
+            .failure(failure)])
+        let discardManager = makeManager("discard", discardService)
+        await discardManager.check()
+        check(discardManager.phase == .ready, "the discard fixture reaches a ready dev candidate")
+        clock.advance(61)
+        await discardManager.check()
+        check(discardManager.checkFailed && !discardManager.checkDiagnostics.isEmpty,
+              "the discard fixture records a failed refresh")
+        discardManager.channel = .stable
+        check(!discardManager.checkFailed && discardManager.checkDiagnostics.isEmpty
+              && discardManager.errorMessage == nil && discardManager.release == nil,
+              "narrowing the channel clears the failure tied to the withdrawn candidate")
+        discardManager.stop()
+
+        // A failure kept next to a candidate must not hide later download/prepare/exit status.
+        let statusService = HeldDownloadCandidateService(release: newer, failure: failure)
+        let gatedInstaller = GatedInstaller()
+        let statusManager = makeManager("status-after-failure", statusService, installer: gatedInstaller)
+        statusManager.automaticallyDownloads = false
+        await statusManager.check()
+        check(statusManager.phase == .available, "the status fixture offers the candidate first")
+        clock.advance(61)
+        await statusManager.check()
+        check(statusManager.phase == .available && statusManager.checkFailed
+              && statusManager.statusText.contains("上次检查发现的版本"),
+              "the status fixture keeps the candidate after a failed refresh")
+        let statusDownload = Task { @MainActor in await statusManager.download() }
+        var downloadStarted = false
+        for _ in 0..<200 {
+            downloadStarted = await statusService.hasStarted()
+            if downloadStarted { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        check(downloadStarted && statusManager.phase == .downloading
+              && statusManager.statusText.contains("正在下载")
+              && !statusManager.statusText.contains("本次检查失败"),
+              "download progress replaces the previous check failure text")
+        await statusService.releaseDownload()
+        await statusDownload.value
+        check(statusManager.phase == .ready && !statusManager.statusText.contains("本次检查失败"),
+              "the ready text is not overridden by the earlier failure")
+        let statusInstall = Task { @MainActor in await statusManager.installAndRestart() }
+        var preparing = false
+        for _ in 0..<200 {
+            preparing = await gatedInstaller.isWaiting()
+            if preparing { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        check(preparing && statusManager.phase == .preparing
+              && statusManager.statusText.contains("正在校验并准备安装")
+              && !statusManager.statusText.contains("本次检查失败"),
+              "preparing status is not overridden by the earlier failure")
+        await gatedInstaller.open()
+        await statusInstall.value
+        check(statusManager.phase == .waitingForExit
+              && statusManager.statusText.contains("正在保存草稿并安全退出")
+              && !statusManager.statusText.contains("本次检查失败"),
+              "exit status is not overridden by the earlier failure")
+        statusManager.stop()
+
+        // Narrowing without a prerelease candidate still clears the previous check failure.
+        let noCandidateService = ScriptedService([.failure(failure)])
+        let noCandidate = makeManager("narrow-no-candidate", noCandidateService)
+        await noCandidate.check()
+        check(noCandidate.phase == .idle && noCandidate.checkFailed
+              && !noCandidate.checkDiagnostics.isEmpty && noCandidate.errorMessage != nil,
+              "the no-candidate fixture records a failed first check")
+        noCandidate.channel = .stable
+        check(!noCandidate.checkFailed && noCandidate.checkDiagnostics.isEmpty
+              && noCandidate.errorMessage == nil,
+              "narrowing without a prerelease candidate clears the failure and diagnostics")
+        noCandidate.stop()
+
+        // Cancellation: no error, no phase change, no schedule rewrite.
+        let cancellingService = CancellingService()
+        let cancelling = makeManager("cancel", cancellingService)
+        let checkTask = Task { @MainActor in await cancelling.check() }
+        var started = false
+        for _ in 0..<200 {
+            started = await cancellingService.hasStarted()
+            if started { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        checkTask.cancel()
+        await checkTask.value
+        check(started && cancelling.errorMessage == nil && cancelling.phase == .idle,
+              "a cancelled check is not reported as a network failure")
+        cancelling.stop()
     }
 
     static func installerHandshakeChecks(root: URL) async throws {
@@ -1590,15 +2865,73 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         }
     }
 
+    /// A read-only probe of the production fixed sources. It never starts the manager, a download or an install.
+    static func runLiveCheck(channel: SoftwareUpdateChannel, evidenceDirectory: URL) async throws {
+        let observations = LiveCheckObservations()
+        let transport = GitHubSoftwareUpdateTransport(observer: { observation in
+            observations.append(observation)
+        })
+        let service = GitHubSoftwareUpdateService(transport: transport)
+        var evidence: [String: Any] = ["channel": channel.rawValue,
+                                       "checked_at": ISO8601DateFormatter().string(from: Date()),
+                                       "installed_version": "0.0.0"]
+        do {
+            let result = try await service.check(SoftwareUpdateCheckRequest(
+                channel: channel, installed: try SoftwareVersion("0.0.0")))
+            evidence["source"] = result.source.rawValue
+            if let candidate = result.candidate {
+                evidence["candidate"] = ["tag": candidate.tag, "version": candidate.version,
+                                         "source_sha": candidate.sourceSHA, "build_number": candidate.buildNumber]
+            } else {
+                evidence["candidate"] = NSNull()
+            }
+            evidence["failure"] = NSNull()
+        } catch {
+            evidence["source"] = NSNull()
+            evidence["candidate"] = NSNull()
+            evidence["failure"] = error.localizedDescription
+            evidence["failed"] = true
+        }
+        let collected = observations.values
+        evidence["requests"] = collected.map { observation -> [String: Any] in
+            var item: [String: Any] = ["host": observation.url.host ?? "", "path": observation.url.path,
+                                       "anonymous": true]
+            if let status = observation.status { item["status"] = status }
+            if let error = observation.error { item["error"] = error }
+            return item
+        }
+        evidence["api_requests"] = collected.filter { $0.url.host == "api.github.com" }.count
+        try FileManager.default.createDirectory(at: evidenceDirectory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let evidenceURL = evidenceDirectory.appendingPathComponent("live-check.json")
+        try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys, .prettyPrinted])
+            .write(to: evidenceURL, options: .atomic)
+        FileHandle.standardError.write(Data("live-check evidence: \(evidenceURL.path)\n".utf8))
+        if evidence["failed"] as? Bool == true {
+            throw SoftwareUpdateError.invalid("live check failed: \(evidence["failure"] as? String ?? "unknown")")
+        }
+    }
+
     @MainActor static func main() async throws {
         let arguments = CommandLine.arguments
         if arguments.count > 1 {
+            if arguments.count == 4, arguments[1] == "--live-check" {
+                guard let channel = SoftwareUpdateChannel(rawValue: arguments[2]), arguments[3].hasPrefix("/") else {
+                    throw SoftwareUpdateError.invalid("用法：software-update-fixture --live-check <stable|dev> <绝对证据目录>")
+                }
+                try await runLiveCheck(channel: channel,
+                                       evidenceDirectory: URL(fileURLWithPath: arguments[3], isDirectory: true))
+                return
+            }
             guard arguments.count == 3, arguments[1] == "--live-download", arguments[2].hasPrefix("/") else {
-                throw SoftwareUpdateError.invalid("用法：software-update-fixture --live-download <绝对缓存目录>")
+                throw SoftwareUpdateError.invalid("用法：software-update-fixture [--live-download <绝对缓存目录> | --live-check <stable|dev> <绝对证据目录>]")
             }
             let cache = URL(fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL
             let service = GitHubSoftwareUpdateService()
-            let selected = try await service.latest(channel: .stable)
+            guard let selected = try await service.check(SoftwareUpdateCheckRequest(
+                channel: .stable, installed: try SoftwareVersion("0.0.0"))).candidate else {
+                throw SoftwareUpdateError.invalid("GitHub 正式版检查没有返回候选")
+            }
             let progress = LiveDownloadProgress()
             let package = try await service.download(selected, cacheDirectory: cache) { progress.report($0) }
             let evidence: [String: Any] = ["version": selected.version, "tag": selected.tag,
@@ -1615,6 +2948,7 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try parserChecks()
+        try await transportChecks()
         try versionVectorChecks(loadVersionVectors())
         try testReleaseParserChecks()
         try await serviceChecks(root: root)
@@ -1625,6 +2959,10 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         try await channelManagerChecks(root: root)
         try await versionFirstManagerChecks(root: root)
         try await cacheAndProgressChecks(root: root)
+        try await staticIndexServiceChecks()
+        try await staticIndexFailureChecks(root: root)
+        try await staticIndexSchedulingChecks(root: root)
+        try await staticIndexStateChecks(root: root)
         try await installerHandshakeChecks(root: root)
         try await terminationSchedulingChecks()
         try await exitWatchdogChecks(root: root)
