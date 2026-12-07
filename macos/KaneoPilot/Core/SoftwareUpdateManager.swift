@@ -169,6 +169,13 @@ struct BundledSoftwareUpdateInstaller: SoftwareUpdateInstalling {
 final class SoftwareUpdateManager: ObservableObject {
     static let shared = SoftwareUpdateManager()
     static let checkInterval: TimeInterval = 6 * 60 * 60
+    /// A complete check failure retries automatically after this delay instead of waiting the normal period.
+    static let failureRetryInterval: TimeInterval = 15 * 60
+    /// Two actual checks (manual or automatic) are at least this far apart.
+    static let manualCheckInterval: TimeInterval = 60
+    /// A persisted wait is clamped to this range so a bad server time cannot lock updates forever.
+    static let minimumWait: TimeInterval = 60
+    static let maximumWait: TimeInterval = 24 * 60 * 60
     /// How long the install flow waits for the App to actually leave the exit hand-off.
     static let defaultExitHandshakeTimeout: TimeInterval = 120
 
@@ -204,7 +211,19 @@ final class SoftwareUpdateManager: ObservableObject {
     @Published private(set) var downloadedPackage: URL?
     @Published private(set) var progress: Double = 0
     @Published private(set) var errorMessage: String?
+    /// Short per-source diagnostics of the last failed check; the UI never shows raw server text.
+    @Published private(set) var checkDiagnostics: [String] = []
+    /// True only while the current failure came from a check (not from downloading or preparing).
+    @Published private(set) var checkFailed = false
+    /// Which metadata source answered the last successful check (nil after a failure).
+    @Published private(set) var checkSource: SoftwareUpdateSourceKind?
     @Published private(set) var lastCheckedAt: Date?
+    @Published private(set) var nextAutomaticCheckAt: Date?
+    @Published private(set) var nextManualCheckAt: Date?
+    /// Only api.github.com is paused by this time; the static index keeps being checked.
+    @Published private(set) var apiNotBefore: Date?
+    /// Re-published by the 60-second timer so cooldown texts and the button refresh without a check.
+    @Published private(set) var nowTick: Date = Date()
     @Published private(set) var installationResult: String?
     /// Explains why a pending prerelease disappeared when a narrower channel was selected.
     @Published private(set) var channelNotice: String?
@@ -231,7 +250,7 @@ final class SoftwareUpdateManager: ObservableObject {
             if channel.followsPrereleases {
                 // The last answer may only have covered a narrower channel; look again as soon as possible.
                 channelNotice = nil
-                forgetLastAttempt()
+                markAutomaticDueNow()
                 if automaticallyChecks && !isPreview { Task { await check() } }
             } else {
                 discardPrereleaseCandidate()
@@ -270,6 +289,9 @@ final class SoftwareUpdateManager: ObservableObject {
         static let channel = "softwareUpdate.channel"
         static let checked = "softwareUpdate.lastCheckedAt"
         static let attempted = "softwareUpdate.lastAttemptAt"
+        static let nextAutomatic = "softwareUpdate.nextAutomaticCheckAt"
+        static let nextManual = "softwareUpdate.nextManualCheckAt"
+        static let apiNotBefore = "softwareUpdate.apiNotBefore"
         static let release = "softwareUpdate.release"
         static let installJob = "softwareUpdate.installJob"
     }
@@ -301,6 +323,17 @@ final class SoftwareUpdateManager: ObservableObject {
                                                legacyTestBuilds: defaults.object(forKey: Keys.testBuilds) as? Bool)
         lastCheckedAt = defaults.object(forKey: Keys.checked) as? Date
         lastAttemptAt = defaults.object(forKey: Keys.attempted) as? Date
+        nextManualCheckAt = defaults.object(forKey: Keys.nextManual) as? Date
+        apiNotBefore = defaults.object(forKey: Keys.apiNotBefore) as? Date
+        if let stored = defaults.object(forKey: Keys.nextAutomatic) as? Date {
+            nextAutomaticCheckAt = stored
+        } else {
+            // An older install only knows the last success/attempt: derive the first due time from it.
+            // Without either record the first start is due once and stores its own next time afterwards.
+            let reference = lastCheckedAt ?? lastAttemptAt
+            nextAutomaticCheckAt = reference.map { $0.addingTimeInterval(Self.checkInterval) } ?? now()
+        }
+        nowTick = now()
     }
 
     var isPreview: Bool { currentVersion == "0.0.0" }
@@ -314,6 +347,21 @@ final class SoftwareUpdateManager: ObservableObject {
     }
     var installedIsPrerelease: Bool { (try? SoftwareVersion(currentVersion))?.isPrerelease == true }
     var isBusy: Bool { [Phase.checking, .downloading, .preparing, .waitingForExit].contains(phase) }
+    /// The check button and every actual check: nothing while busy, and at least 60 s between attempts.
+    var canCheck: Bool {
+        guard allowsNetwork, !isBusy else { return false }
+        guard let allowed = nextManualCheckAt else { return true }
+        return now() >= allowed
+    }
+    /// The time the check button becomes usable again, when a cooldown is active.
+    var manualCheckAvailableAt: Date? {
+        guard let allowed = nextManualCheckAt, now() < allowed else { return nil }
+        return allowed
+    }
+    var apiResumesAt: Date? {
+        guard let allowed = apiNotBefore, now() < allowed else { return nil }
+        return allowed
+    }
     /// A prerelease candidate is only usable while the selected channel follows it.
     private var candidateAllowed: Bool { release.map { effectiveChannel.allows($0.kind) } ?? false }
     var canDownload: Bool {
@@ -326,9 +374,26 @@ final class SoftwareUpdateManager: ObservableObject {
     var statusText: String {
         if !allowsNetwork { return "隔离预览中，软件更新未启动" }
         if phase == .idle, let channelNotice { return channelNotice }
+        if phase == .checking { return "正在检查更新…" }
+        if checkFailed {
+            switch phase {
+            case .current:
+                if let lastCheckedAt {
+                    return "本次检查失败，上次成功检查：\(lastCheckedAt.formatted(date: .abbreviated, time: .shortened))"
+                }
+                return "本次检查失败，尚未成功检查过"
+            case .available, .ready:
+                if let release {
+                    let label = release.isPrerelease ? "开发版 " : ""
+                    return "上次检查发现的版本：\(label)\(release.version)（本次检查未刷新）"
+                }
+            default:
+                break
+            }
+        }
         switch phase {
         case .idle: return isPreview ? "开发预览版，可手动查看正式发布" : "尚未检查更新"
-        case .checking: return "正在检查 GitHub Release…"
+        case .checking: return "正在检查更新…"
         case .current: return "当前已是最新正式版，或当前版本高于已发布版本"
         case .available:
             let version = release?.version ?? ""
@@ -355,6 +420,7 @@ final class SoftwareUpdateManager: ObservableObject {
             Task { @MainActor [weak self] in
                 // A restarted App can appear before LaunchServices returns to the helper.
                 // Re-read its eventual receipt using the existing timer, independently of network checks.
+                self?.nowTick = self?.now() ?? Date()
                 self?.loadInstallationResult()
                 await self?.checkIfDue()
             }
@@ -364,58 +430,162 @@ final class SoftwareUpdateManager: ObservableObject {
     func stop() { timer?.invalidate(); timer = nil; started = false; stopExitWatchdog() }
 
     func checkIfDue() async {
-        guard allowsNetwork, automaticallyChecks, !isPreview, !isBusy,
-              lastAttemptAt.map({ now().timeIntervalSince($0) >= Self.checkInterval }) ?? true else { return }
-        await check()
+        guard allowsNetwork, automaticallyChecks, !isPreview, !isBusy else { return }
+        guard let due = nextAutomaticCheckAt else {
+            await performCheck()
+            return
+        }
+        guard now() >= due else { return }
+        await performCheck()
     }
 
+    /// A user-initiated check; the shared 60-second gate and the busy state are the only additional limits.
     func check() async {
+        guard canCheck else { return }
+        await performCheck()
+    }
+
+    /// Runs at most one check at a time; both manual and automatic triggers obey the persisted minimum spacing.
+    private func performCheck() async {
         guard allowsNetwork, !isBusy else { return }
+        let moment = now()
+        if let allowed = nextManualCheckAt, moment < allowed { return }
+        nowTick = moment
+        lastAttemptAt = moment; defaults.set(lastAttemptAt, forKey: Keys.attempted)
+        nextManualCheckAt = moment.addingTimeInterval(Self.manualCheckInterval)
+        defaults.set(nextManualCheckAt, forKey: Keys.nextManual)
         let prior = phase
         let epoch = channelEpoch
         let activeChannel = effectiveChannel
-        phase = .checking; errorMessage = nil; channelNotice = nil
-        lastAttemptAt = now(); defaults.set(lastAttemptAt, forKey: Keys.attempted)
+        phase = .checking; errorMessage = nil; checkDiagnostics = []; checkFailed = false
+        checkSource = nil; channelNotice = nil
         do {
             let installed = try SoftwareVersion(currentVersion)
-            // Asked for "newer than the installed version" first: a release that is not newer is no update
-            // whatever its package looks like, so the Universal releases of the retired scheme (v0.2.0 and
-            // the older test builds) end in `.current` instead of an error about their package.
-            let answer = try await service.latestUpdate(channel: activeChannel, newerThan: installed)
+            let result = try await service.check(SoftwareUpdateCheckRequest(
+                channel: activeChannel, installed: installed, apiNotBefore: apiNotBefore))
+            try Task.checkCancellation()
             guard epoch == channelEpoch else {
                 // The channel was switched while this request ran, so its answer no longer applies.
-                phase = settledPhase(); forgetLastAttempt()
+                phase = settledPhase(); markAutomaticDueNow()
                 return
             }
-            guard let candidate = answer else {
+            checkSource = result.source
+            if result.source == .api { setAPINotBefore(nil) }
+            if let candidate = result.candidate {
+                try candidate.validate()
+                guard activeChannel.allows(candidate.kind) else {
+                    throw SoftwareUpdateError.invalid("当前更新通道不会收到该版本的更新")
+                }
+                let newer = try SoftwareVersion(candidate.version)
                 lastCheckedAt = now(); defaults.set(lastCheckedAt, forKey: Keys.checked)
-                settleAsCurrent()
-                return
-            }
-            try candidate.validate()
-            guard activeChannel.allows(candidate.kind) else {
-                throw SoftwareUpdateError.invalid("当前更新通道不会收到该版本的更新")
-            }
-            let newer = try SoftwareVersion(candidate.version)
-            lastCheckedAt = now(); defaults.set(lastCheckedAt, forKey: Keys.checked)
-            guard SoftwareVersion.isUpdate(installed: installed, installedBuild: currentBuild,
-                                           candidate: newer, candidateBuild: candidate.buildNumber) else {
-                settleAsCurrent()
-                return
-            }
-            let same = release == candidate
-            release = candidate
-            defaults.set(try JSONEncoder().encode(candidate), forKey: Keys.release)
-            pruneUpdateCache()
-            if same && downloadedPackage != nil {
-                phase = .ready
+                scheduleSuccess()
+                guard SoftwareVersion.isUpdate(installed: installed, installedBuild: currentBuild,
+                                               candidate: newer, candidateBuild: candidate.buildNumber) else {
+                    settleAsCurrent()
+                    return
+                }
+                let same = release == candidate
+                release = candidate
+                defaults.set(try JSONEncoder().encode(candidate), forKey: Keys.release)
+                pruneUpdateCache()
+                if same && downloadedPackage != nil {
+                    phase = .ready
+                } else {
+                    downloadedPackage = nil; phase = .available
+                    if automaticallyDownloads && !isPreview { await download() }
+                }
             } else {
-                downloadedPackage = nil; phase = .available
-                if automaticallyDownloads && !isPreview { await download() }
+                lastCheckedAt = now(); defaults.set(lastCheckedAt, forKey: Keys.checked)
+                scheduleSuccess()
+                settleAsCurrent()
             }
-        } catch {
+        } catch is CancellationError {
+            // Cancelling the view or the App is not a network failure: keep the previous state and schedule.
             phase = epoch == channelEpoch ? prior : settledPhase()
+        } catch {
+            guard epoch == channelEpoch else {
+                phase = settledPhase(); markAutomaticDueNow()
+                return
+            }
+            phase = prior
+            applyCheckFailure(error)
+        }
+    }
+
+    private func applyCheckFailure(_ error: Error) {
+        checkFailed = true
+        checkDiagnostics = []
+        if let failure = error as? SoftwareUpdateCheckFailure {
+            checkDiagnostics = failure.sourceDiagnostics
+            if let api = failure.apiNotBefore, failureInvolvesAPIRateLimit(failure) {
+                setAPINotBefore(clamped(api))
+            }
+            errorMessage = message(for: failure)
+        } else {
             errorMessage = "检查更新失败：\(error.localizedDescription)"
+        }
+        scheduleFailure()
+    }
+
+    private func failureInvolvesAPIRateLimit(_ failure: SoftwareUpdateCheckFailure) -> Bool {
+        func isRateLimit(_ part: SoftwareUpdateCheckFailure.Part?) -> Bool {
+            guard let part, part.source == .api else { return false }
+            return part.kind == .rateLimited || part.kind == .secondaryRateLimit
+        }
+        return isRateLimit(failure.primary) || isRateLimit(failure.fallback)
+            || (failure.skippedFallback && failure.apiNotBefore != nil)
+    }
+
+    private func message(for failure: SoftwareUpdateCheckFailure) -> String {
+        let parts = [failure.primary, failure.fallback].compactMap { $0 }
+        func time(_ date: Date?) -> String {
+            guard let date else { return "稍后重试" }
+            return "预计 \(date.formatted(date: .omitted, time: .shortened)) 后恢复"
+        }
+        if let limit = parts.first(where: { $0.kind == .rateLimited || $0.kind == .secondaryRateLimit }) {
+            let reason = limit.kind == .rateLimited ? "GitHub 请求额度已用完" : "GitHub 请求受到临时限流"
+            return "检查更新失败：\(reason)，\(time(limit.notBefore))。上次检查结果尚未刷新。"
+        }
+        if failure.skippedFallback, let blocked = failure.apiNotBefore {
+            return "检查更新失败：\(failure.primary.detail)。兼容接口\(time(blocked))。上次检查结果尚未刷新。"
+        }
+        if parts.contains(where: { $0.kind == .accessDenied }) {
+            return "更新来源拒绝访问（HTTP 403），请检查网络或代理后重试。"
+        }
+        if let fallback = failure.fallback {
+            let label = fallback.source == .api ? "GitHub API" : "更新清单"
+            return "检查更新失败：\(failure.primary.detail)；\(label)：\(fallback.detail)。"
+        }
+        return "检查更新失败：\(failure.primary.detail)。"
+    }
+
+    private func markAutomaticDueNow() {
+        nextAutomaticCheckAt = now()
+        defaults.set(nextAutomaticCheckAt, forKey: Keys.nextAutomatic)
+    }
+
+    private func scheduleSuccess() {
+        nextAutomaticCheckAt = now().addingTimeInterval(Self.checkInterval)
+        defaults.set(nextAutomaticCheckAt, forKey: Keys.nextAutomatic)
+    }
+
+    private func scheduleFailure() {
+        nextAutomaticCheckAt = now().addingTimeInterval(Self.failureRetryInterval)
+        defaults.set(nextAutomaticCheckAt, forKey: Keys.nextAutomatic)
+    }
+
+    private func clamped(_ date: Date) -> Date {
+        let moment = now()
+        return min(max(date, moment.addingTimeInterval(Self.minimumWait)),
+                   moment.addingTimeInterval(Self.maximumWait))
+    }
+
+    private func setAPINotBefore(_ date: Date?) {
+        apiNotBefore = date.map { clamped($0) }
+        if let apiNotBefore {
+            defaults.set(apiNotBefore, forKey: Keys.apiNotBefore)
+        } else {
+            defaults.removeObject(forKey: Keys.apiNotBefore)
         }
     }
 
@@ -594,7 +764,7 @@ final class SoftwareUpdateManager: ObservableObject {
         if phase != .checking && phase != .preparing { phase = .idle }
         channelNotice = "更新通道已收窄，已移除待安装的\(label)。"
         // The narrower channel's candidate was not stored, so look for it again at the next due check.
-        forgetLastAttempt()
+        markAutomaticDueNow()
     }
 
     /// The check found nothing to install: no candidate, no saved record, and no package of an installed or
@@ -614,11 +784,6 @@ final class SoftwareUpdateManager: ObservableObject {
     private func settledPhase() -> Phase {
         guard release != nil else { return .idle }
         return downloadedPackage == nil ? .available : .ready
-    }
-
-    private func forgetLastAttempt() {
-        lastAttemptAt = nil
-        defaults.removeObject(forKey: Keys.attempted)
     }
 
     private func removeCachedPackage(for release: SoftwareRelease) {
