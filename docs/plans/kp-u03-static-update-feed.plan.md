@@ -281,7 +281,7 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
 ### 执行记录（接手者追加）
 
 - 当前进度：T1–T5 已执行；T4 preview run 47777294313 通过（A6–A10 584 assertions；A11 五场景双尺寸深色通过，浅色外观未验证）；T5 已合入 dev、初始化索引、发布 v0.6.2-dev.561 并通过 A12；状态“待体验”。
-- 当前运行资源：无本任务后台服务、端口或生产数据。任务 worktree 与本地任务分支仍保留（`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`）；已核对无未提交改动且 6ed4dbf 已合入 dev，但当前环境安全策略阻止自动 `git worktree remove`/本地分支删除，需用户确认后清理。旧 Codex 交接 worktree 同样保留，待用户确认。
+- 当前运行资源：无本任务后台服务、端口或生产数据。任务 worktree 与本地任务分支已清理（`git worktree remove` 成功、`git branch -d` 成功；`6ed4dbf` 已合入 `origin/dev`）。旧 Codex 交接 worktree 与 KP-QC01 工作树不属于本任务，保留；远端任务分支、`updates` 分支与开发版 Release 保留。
 - 后续每条记录填写：日期、代码 SHA/差异、环境/运行对象、实际命令或操作、结果与证据路径、未验证项。
 - 集成/发布记录填写：任务分支、PR、dev/main 各自包含关系、开发版标签与 run、索引 commit、GUI/公网结果、工作树清理核对结果。用户明确确认前不得填“已验收”。
 - 2026-12-07 T1+T2 实施（本阶段；worktree `/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-kaneopilot/20261207-feat-kp-u03-static-update-feed`，分支 `feat/20261207-kp-u03-static-update-feed`，基线 `origin/dev` `7c4b2d344e46e6306589e3e625d6750eb2fa764d`）：
@@ -348,5 +348,5 @@ UI 夹具沿现有 `--scenario <name> --fixture-root <独立绝对目录>` 启�
   - A12 公网只读探针：使用 run #557 的 `software-update-fixture`（built SHA `6cf84f47…`，tree 与 `b39d34b` 相等；`b39d34b..065ab6e` 非 docs 差异为空），在 `/tmp/kp-u03-t5-a12/{stable,dev}` 运行 `--live-check`。stable：source=index、candidate `v0.6.0`（build 460、source `bc842adf…`）、api_requests=0；dev：source=index、candidate `v0.6.2-dev.561`（build 561、source `065ab6e…`）、api_requests=0；请求仅为 Raw 索引与固定版本 manifest（HTTP 200），未调用匿名 API，未下载/安装包。
   - A11 补充：深色 1180×760/900×600 通过；浅色外观未验证（共享桌面不改全局外观；`-AppleInterfaceStyle Light` 未生效）。UI 实际夹具入口为 `macos-update-fixture-<run>` 内的 `software-update-ui-fixture.zip`（bundle `local.kaneopilot.software-update-ui-check`），不是 `macos-update-ui-<run>` 的生产 preview App；后续流程文档应按实际入口描述。
   - 状态：**待体验**。T1–T5 已执行；功能、云端夹具、深色 UI、索引与公网探针通过；浅色外观待用户在本机确认。`main` 未包含本任务，正式发布路径尚未接入；未创建稳定标签。用户明确确认前不得写“已验收”。
-  - 收尾：任务 worktree 与本地任务分支仍保留（路径/分支见“当前运行资源”）；已核对无未提交改动且 `6ed4dbf` 已合入 `dev`，但当前环境安全分类器阻止自动 `git worktree remove` 与本地分支删除，需用户确认后清理。旧 Codex 交接 worktree 保留待用户确认；远端任务分支、`updates` 分支与开发版 Release 保留，未自动删除。
+  - 收尾：任务 worktree 与本地任务分支已清理（`git worktree remove` / `git branch -d` 均成功，`6ed4dbf` 已合入 `origin/dev`）；旧 Codex 交接 worktree 与 KP-QC01 工作树保留；远端任务分支、`updates` 分支与开发版 Release 保留，未自动删除。
   - 证据：本地 `/tmp/kp-u03-t4-r3-47777294313/ui-capture/`（UI 截图/state/actions）、`/tmp/kp-u03-t5-a12/`（live-check.json）、`/tmp/kp-u03-t5-release/`（manifest/SHA256SUMS）；远端 PR #45、run #560/#561、release `v0.6.2-dev.561`、updates commit `0bbeca18…`。
