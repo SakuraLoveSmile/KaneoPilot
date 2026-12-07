@@ -1094,9 +1094,11 @@ struct GitHubSoftwareUpdateService: SoftwareUpdateServing {
 
     private func manifestFailure(_ error: Error, detail: String) -> SoftwareUpdateCheckFailure {
         var status: Int?
-        if let updateError = error as? SoftwareUpdateError,
-           case .http(let code, _, _) = updateError {
-            status = code
+        if let updateError = error as? SoftwareUpdateError {
+            switch updateError {
+            case .http(let code, _, _): status = code
+            default: break
+            }
         }
         return SoftwareUpdateCheckFailure(
             primary: .init(source: .manifest, kind: .invalid, status: status, notBefore: nil,
@@ -1123,13 +1125,13 @@ struct GitHubSoftwareUpdateService: SoftwareUpdateServing {
         case .invalid(let message):
             return .init(source: source, kind: .invalid, status: nil, notBefore: nil,
                          detail: message, allowsFallback: false)
-        case .network:
+        case .network(_):
             return .init(source: source, kind: .unavailable, status: nil, notBefore: nil,
                          detail: "更新来源暂时无法连接", allowsFallback: true)
-        case .installation:
+        case .installation(_):
             return .init(source: source, kind: .invalid, status: nil, notBefore: nil,
                          detail: "更新检查失败", allowsFallback: false)
-        case .transport:
+        case .transport(_):
             return .init(source: source, kind: .unavailable, status: nil, notBefore: nil,
                          detail: "更新来源暂不可用", allowsFallback: true)
         }
