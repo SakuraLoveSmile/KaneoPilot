@@ -2397,6 +2397,8 @@ private actor GatedInstaller: SoftwareUpdateInstalling {
         check(restarted.apiNotBefore == started.addingTimeInterval(300)
               && restarted.nextManualCheckAt == started.addingTimeInterval(60),
               "a restarted App reads the persisted cooldown and gate")
+        // This fixture checks that an index refresh succeeds during the cooldown; keep it on .available.
+        restarted.automaticallyDownloads = false
         clock.advance(61)
         await restarted.check()
         check(restarted.phase == .available && restarted.apiNotBefore == started.addingTimeInterval(300),
