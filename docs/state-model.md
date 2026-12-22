@@ -288,6 +288,8 @@ CREATE INDEX IF NOT EXISTS planner_inputs_task ON planner_inputs(task_id, create
 
 ### T6 补充（2026-09-30）
 
+KP-DT03 新增键（protocol §5.35.2，2026-12-19）：`workspace_config`（JSON `{links_file, node_path, visible}`，经 `set-workspace-config` 写入）、`workspace_snapshot`（JSON，手动轨工作区投影快照，只由扫描写——`workspace-scan` 与引擎刷新；不是状态源，删除后下一次扫描重建）。不新增表、不改 schema 版本。
+
 T6 不新增表、不改 schema 版本：只在现有 `settings` JSON 键上扩展字段——`planner_config` 增 `backend` + `pi_desktop` 块，`exec_config` 增 `controller_backend`，`review_config` 增 `backend` + `pi_desktop` 块。缺字段一律按旧语义解释（`codex`/`pi`），**零迁移**。
 
 - `execution_rounds.config_json.backend` 仍只解释**任务执行**后端；控制端 `pi_desktop` 不得伪装成执行轮次进入轮次索引——控制轮以 `executor_runs[stage].invocation_id` 标识，产物落 `<APP_SUPPORT>/executor-sessions/<stage>/<invocation_id>/`。

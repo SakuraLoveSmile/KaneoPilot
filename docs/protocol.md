@@ -1405,6 +1405,7 @@ _id, created_at}`，提示先核对 Plus 会话。
                "attention_state": "actionable|historical|informational", "since", "question_preview": null}]}
    ```
  - `save_state` 缺省 `active`；`include_historical=true` 时包含已归档/回收站中的历史阻塞。
+ - 顶层另有 `worktree_pool`（§5.29.6）与 `manual`（手动开发的待处理，KP-DT03，§5.35.5）；两者都不进 `items`，不改变它的计数与排序。
 
  **v6 新增字段语义（A15 契约）：**
 
@@ -1502,7 +1503,7 @@ _id, created_at}`，提示先核对 Plus 会话。
    ```
  - `online` 缺省 false → `kaneo_ping` `skipped:true`；`--live`/`--online` 任一强制包含连通性检查。
  - 凭据检查只验证文件可读、含 baseUrl+token，**不输出 token**。
- - 新增 `engine_lease`（当前活跃实例数与健康状态）与 `attention_backlog`（attention-list 聚合计数）检查项。
+ - 新增 `engine_lease`（当前活跃实例数与健康状态）与 `attention_backlog`（attention-list 聚合计数）检查项。`workspace`（手动轨工作区，KP-DT03）见 §5.35.6。
 - `worktree_pool`（2026-11-10 KP-WT01 起）：按 §5.29.6 的阶段树统计，detail 为 `free: F, leased: L, quarantined: Q, unconfirmed: U, waiting: W`；`quarantined > 0` 或 `unconfirmed > 0` 时失败。历史池行与历史 `pool/**` 不计入。
  - `python_runtime` 检查项的语义同 §5.1（离线，来源仅为信息，仅 `bundled` 且无可用证书时失败）。
  - `plus` 仅核对实际依赖的连接（KP-ENV01）：当前规划、执行、评审中选用 `pi_desktop` 的角色，各自使用已保存的 `connection_file`（未填沿用既有默认路径）；仍需 Plus 的活动固化请求与执行轮次继续按自身快照核对，不因全局后端切换而隐藏。不同连接路径去重后全部检查，任一必需连接缺失、未启用、不可达或超时仍失败；终态历史轮次、仅保留的未选用 Plus 配置和已弃用 `controller_backend` 不形成依赖。没有依赖时返回 `ok:true, skipped:true`，明确「当前未使用 Plus」，即使历史连接文件存在也不探测。此规则不改变独立的 `plus_fallback_model` 模型目录核验。
@@ -2385,3 +2386,77 @@ failed 最终 JSON 仍按既有身份、终态、原生证据和源码快照门�
 新建分支统一 `<type>/<YYYYMMDD>-<task_id>-<slug>`。日期取首次准备分支时的台北日期并在 Git 操作前冻结，重试、标题修改、重新规划不重新命名。保留完整任务 ID（标准名转小写），避免截断造成碰撞；不从标题中猜测另一个任务编号。类型支持 feat/fix/refactor/docs/chore/test：独立评审修复、评审成果恢复、构建修复为 fix；其他任务识别标题中的 conventional 前缀，无前缀默认 feat。slug 从标题提取小写 ASCII 字母数字并以连字符分隔，最长 48 字符；没有可用内容时用 task，不调用模型翻译或产生费用。构建修复用 build-<action_id前16位> 区分同任务的独立修复。
 
 手动规划和自动接收共用核心 setting `task_branch_name:<task_id>`，在准备 Git 工作区前登记仓库和分支，跨入口接续沿用同一名称。手动准备还将工作区身份保存在既有 `task_workspace_preparing` intent 中。构建修复预览保持只读，候选名称纳入已有确认上下文，跨日未确认须重新准备，确认后沿既有 action/runtime_operations 冻结名称；评审恢复沿既有 review_repair_preparing intent。已登记的 delivery.branch、旧准备 intent、PR 与执行冻结材料保持原值，不自动重命名或重写。新执行 spec 将 delivery_branch 纳入阶段输入哈希；旧 spec 不新增字段。run 工作树必须严格匹配 SQLite 登记分支；历史未登记场景只兼容原精确旧名。
+
+## 5.35 手动轨工作区（2026-12-19，KP-DT03）
+
+编号说明：§5.34 留给在途的 KP-QC01（质量通道），本节从 §5.35 起，两者合入顺序不影响编号。
+
+### 5.35.1 范围与边界
+
+- 手动开发——任务记录、设计包、计划表、工作树与分支——由核心只读采集，投影成「工作区」快照。判断全部在核心，Swift 与 Android 只渲染投影。
+- **只读**：不写任何登记仓库、任务记录、设计包或技能目录。git 一律带 `--no-optional-locks -c core.quotePath=false`，只用读命令（`worktree list`、`for-each-ref`、`status`、`log`、`diff`、`cherry`、`rev-list`、`rev-parse`），不 fetch、不联网。改记录、签字、合入、清理都由会话里的执行方做，Pilot 只给提示词。
+- **和自动任务的关系**：独立包 `core/kanpilot/workspace/`，不导入引擎内部模块，只在 `attention-list` 汇合（§5.35.5）。不建 Kaneo 任务，不进调度，不计费，不写 `runtime_operations`。
+- **规则来源**：判断规则逐条移植自 flow-board（`lib/collect.mjs`、`lib/rules.mjs`、`lib/qoder-progress.mjs`，冻结在本机 git 标签 `pre-pilot-migration` 之后只修 bug）。规范关、设计复核轮次、账本进度和技能提示词不另写判断，经技能桥接（§5.35.8）调用技能自己的函数。移植是否走样由对照工具（§5.35.7）判定，差异为零才算完成。
+- **公开源码**：源码、夹具与文档示例不出现用户的项目名、路径、包名；这些只存在于用户数据（`settings` 与用户自己的文件）。
+
+### 5.35.2 配置与快照（settings 键）
+
+- `workspace_config`（JSON，经 `set-workspace-config` 写入）：
+  - `links_file`：过渡期只读 flow-board 的 `links.json`（字段 `designRoot`、`registry`、`skill`、`repoRoots`、`packages`、`roadmaps`、`promptModels`、`onlyDesignProjects` 的语义同 flow-board；缺 `packages` 视为空表，flow-board 此时会报错）；缺省为空，工作区显示「未配置」。KP-DT04 再把对应关系迁进核心。
+  - `node_path`：技能桥接用的 node；缺省按 `PATH` 查找 `node`（Mac 启动核心时已在 `PATH` 前补 `~/.npm-global/bin`、`/usr/local/bin`、`/opt/homebrew/bin`）。
+  - `visible`：按项目开关，`{<project_id>: bool}`。没列出的项目取默认值：`links.json` 的 `onlyDesignProjects` 为真或缺省时，只打开仓库路径与某个设计包 `repo` 字面相同（规范化后比较，不解析软链接）的登记项目；为假时全部打开（DT00 D8）。缺省视为真是 Pilot 的取舍：flow-board 缺省为假，现用的 `links.json` 明写为真，所以两边显示一致。
+- `workspace_snapshot`（JSON，只由扫描写：`workspace-scan` 与引擎刷新 §5.35.6）：最近一次扫描的投影（§5.35.4），外加 `core_version`（工作区代码 `core/kanpilot/workspace/*.py` 与桥接脚本的 SHA-256 前 12 位，换了判断代码旧快照即过期）、`links_file`（扫描用的文件）、`error` 与 `error_at`。快照不是状态源，删除后下一次扫描重建；读命令从不现扫。
+
+### 5.35.3 命令
+
+```json
+workspace-view {project_id?: string}
+workspace-scan {}
+set-workspace-config {links_file?: string|null, node_path?: string|null, visible?: {<project_id>: bool|null}}
+```
+
+- `workspace-view`（只读，`query_only` 连接）：返回 `{configured, config, snapshot, scanned_at, age_seconds, stale, error}`。`config` 是当前配置（与 `set-workspace-config` 的返回同形，供设置页显示），`snapshot` 去掉 `core_version`、`links_file`、`error`、`error_at` 四个内部键。`stale` 为快照超过 180 秒或 `core_version` 与当前代码不同；快照的 `links_file` 与当前配置不同时按没有快照处理（`snapshot: null`、`stale: true`）。给了 `project_id` 时，`snapshot` 只保留带该 `project_id` 的记录、待体验、记录卫生、没收好的分支、设计包、计划表和计划项（`waiting` 随设计包过滤，`drafts`、`unregistered` 清空，`new_design.bases` 只留该项目仓库里的包）；项目不在 `visibility` 里返回 `not_found`。
+- `workspace-scan`：扫描一次并写 `workspace_snapshot`，返回 `{configured, scanned_at, took_ms, counts, error, stored}`，`counts` 含 `waiting`、`planned`、`trials`、`open`、`signed`、`leftovers`、`drafts`、`hygiene`。未配置时返回 `configured: false` 与 `error`，不写快照。只写这一个键；同时有两次扫描时，`scanned_at` 较新的结果留下，输的一方返回 `stored: false`；扫描期间 `links_file` 被换掉或清空时，这次结果作废，同样返回 `stored: false`。扫描在子进程 `python -m kanpilot.workspace.worker` 里执行并自成进程组，超过 60 秒连同它起的 git、node 一起终止；失败（超时、links.json 读不了或不是 JSON、采集出错）时 `error` 写明原因，快照保留上次的投影，只更新 `error` 与 `error_at`。
+- `set-workspace-config`：合并写 `workspace_config`。`links_file`、`node_path` 必须是存在的绝对路径（node 还要可执行），传 `null` 清除；`visible` 的值为 `null` 时删除该项覆盖、回到默认。返回写入后的完整配置。
+
+### 5.35.4 投影
+
+- **形状**：flow-board `--json` 第 2 版的结构，键名逐级由 camelCase 转为 snake_case（大写字母前加下划线再转小写，例如 `activityDays` → `activity_days`），值、顺序和数组成员不变；时间是毫秒时间戳。顶层：`version`（沿用 2）、`scanned_at`、`took_ms`、`waiting`、`planned`、`trials`、`open`、`signed`、`roadmaps`、`leftovers`、`drafts`、`projects`、`hidden`、`missing`、`no_records`、`unregistered`、`skill_error`、`new_design`。
+- **Pilot 增量**（不参与对照）：
+  - 每条任务记录（`projects[].items[]`、`trials[]`）加 `lane`（`strict`|`lean`|`null`）、`lane_basis`、`plan_tier`（`full`|`light`|`null`），取记录前 60 行里第一处「质量通道：」「计划档：」（统一开发流程 §1「分流」）：严格质量 → `strict`、最小修复 → `lean`，`lane_basis` 取行尾「（依据：…）」；完整档 → `full`、轻量档 → `light`。缺行或写的不是这些词为 `null`，界面显示「未分流」；Pilot 不推断。
+  - 顶层 `hygiene`：可见项目里没有状态行的记录（状态 `unknown`），`[{project, rel, path, title, prompt}]`，`prompt` 是一段补状态行的提示词；Pilot 不猜状态（KP-DT03 D10）。
+  - 顶层 `visibility`：`{<project_id>: {name, path, visible, default, has_design}}`，含全部登记项目。
+  - `project_id`：设计包（`open[]`、`signed[]`）按 `repo` 归属，没收好的分支（`leftovers[]`）按另加的 `repo_path` 归属（它的 `repo` 只是文件夹名），计划表（`roadmaps[]`）与计划项（`planned[]`，另加 `roadmap_id`）按父设计包归属，待体验（`trials[]`）与记录卫生按所在项目归属；仓库没登记的为 `null`（这样的仓库已列在 `unregistered`）。
+
+### 5.35.5 attention-list 汇合
+
+- `attention-list` 响应新增顶层字段 `manual`，总是存在；原有 `items` 及其余字段逐字段不变（§5.27.3 A15 契约），旧客户端忽略 `manual`。`overview`、`list-tasks`、`desktop-status` 的 `attention` 段同源，同样带 `manual`。只读快照，从不现扫。
+- `manual`：`{configured, scanned_at, stale, error, items: [...], counts: {...}}`，前四个字段的含义同 `workspace-view`。未配置时 `configured: false`、`items: []`、计数全为 0。快照不是当前代码能读的形状时 `items: []`、`stale: true`，`error` 写明原因，收件箱其余部分照常。
+- `manual.items[]`：`{manual_id, kind, label, project_id, project_name, title, stage, who, next, since, days, recent, prompt, model, path, rel, branch, lane, plan_tier}`，每条都带全部字段，不适用的为 `null`。标签、句子和顺序沿用 flow-board 页面的「等你处理」，客户端只渲染，不再拼接或判断。
+  - `package`（`waiting` 里的设计包），`label`：阶段 `land` →「收尾」；`who` 不是 `decide` →「派活」；阶段 `gate` →「定稿」；其余等用户判断的，验收记录多于一份 →「结论」，否则「签字」。
+  - `planned`（`planned`），`label`：没有执行状态 →「下一步」；`doing`/`review`/`reviewing`/`accepting`/`accept`/`land` →「已开工」「待复核」「独立复核」「独立验收」「待体验」「收尾」。
+  - `plan_done`（`roadmaps` 里 `end` 为 `finished` 的计划表），`label`「排计划」。
+  - `trial`（`trials`），`label`「待体验」；`recent` 表示 14 天以内（`days <= 14`），条数在 `counts.trials_recent`，供折叠标题写「近 14 天 M 条」；折叠里全部列出，新的在前。
+  - `leftover`（`leftovers`），`label`「没收好」，`title` 为分支名，`next` 写还差什么。
+  - `next` 是整句：设计包拼上 `detail` 与「开工要等…签字」。`prompt` 只在有活可派时给，等用户判断的设计包为 `null`。
+  - 顺序：计划下一项 → 做完的计划表 → 设计包（`waiting` 顺序，计划项的「收尾」插在只差清理的设计包之前）→ 待体验（新的在前）→ 没收好的分支（快照顺序）。
+  - `manual_id` 为 `man_<kind>_<sha1(稳定键) 前 12 位>`，稳定键依次为：包编号；`计划表编号\0计划项编号`；计划表编号；记录路径；`仓库路径\0分支\0`，没推送的那条再加 `push`（主分支可以既没提交又没推送，是两条）。
+- `manual.counts`：`{todo, waiting, planned, plan_done, trials, trials_recent, leftovers, leftovers_dirty, total}`。`todo` 是前三类之和，即 flow-board「等你处理」的数字；待体验和没收好分开计。`leftovers_dirty` 只数主分支以外、工作树里还有没提交文件的。
+- 只读，没有 `allowed_actions`；客户端只提供「复制提示词」。手动事项不改变 `items` 的计数与角标口径，客户端分开显示。
+
+### 5.35.6 刷新
+
+- 引擎（`live`）每 60 秒刷新一次快照：仅在 `workspace_config.links_file` 已配置时；与 `workspace-scan` 共用同一个子进程入口和写入规则（§5.35.3），超时 60 秒，同一时刻至多一个，在后台线程里跑，不阻塞调度轮次；失败写进快照的 `error` 和引擎日志，不影响自动任务。引擎退出时终止还没跑完的扫描，不记为失败。`shadow` 诊断不扫描。
+- `doctor` 的 `workspace` 检查项（离线，不扫描）：未配置时通过。已配置时 detail 写多少秒前扫描、是否过期、用哪个 node；`links.json` 不在、最近一次扫描失败或技能读不了时不通过，原因写在最前。`links.json` 没写 `skill` 只作说明。
+- Mac 打开「需要你」时可以调用一次 `workspace-scan`；手机只读快照。
+
+### 5.35.7 对照工具
+
+- `python3 -m kanpilot.workspace.parity --links <links.json> --board <flow-board 目录> [--now <毫秒>]`：用同一个 `now` 分别调用 flow-board `lib/collect.mjs` 的 `collect(config, now)`（node 子进程）和核心 `collect`，比较投影之前的采集结果（camelCase，Pilot 增量都在投影里加，不进对照），去掉 `scannedAt`、`tookMs` 后逐字段比较；`null` 与缺省等同，NaN 与 ±Infinity 按 JSON 记为 `null`。无差异退出 0，有差异列出路径与两边的值并退出 1，只读核对没过或运行不了退出 2。
+- 对照只读：运行前后所有登记仓库和链接仓库每个工作树的 `git status --porcelain --untracked-files=all`、设计目录逐文件 SHA-256 不变，通过时打印核对了多少工作树和文件。
+
+### 5.35.8 技能桥接
+
+- 核心用 `node` 运行随包的只读桥接脚本 `core/kanpilot/workspace/skill_bridge.mjs`，请求经 stdin 传入：`{skill: <技能目录>, ops: [{op: "gate", dir} | {op: "resume", dir} | {op: "prompt", name, args}]}`，按序返回结果。
+- 只调用技能导出的 `gateState`、`designReviews`、`workflow.resume` 与 `prompts.<name>`（与 flow-board 调用的同一组）；不运行 `gate.mjs` 的命令行主流程，因为它在规范关打开时会顺手补记账本。
+- 单次调用超时 30 秒。找不到 node、技能目录缺失或模块加载失败时，投影的 `skill_error` 写「技能读不了：<首行原因>」（与 flow-board 同文），设计包没有「规范」那一格，其余照常。

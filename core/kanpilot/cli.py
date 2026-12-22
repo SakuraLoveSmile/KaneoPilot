@@ -863,6 +863,16 @@ COMMANDS: dict[str, tuple[dict, Callable]] = {
          "expected_revision": (False, "int")},
         _automation_command("engine.commands", "cmd_set_project_fallback_model"),
     ),
+    # KP-DT03 手动轨工作区（protocol §5.35.3）：只读采集手动开发，快照只写 workspace_snapshot。
+    "workspace-view": (
+        {"project_id": (False, "str")},
+        _automation_command("workspace.commands", "cmd_workspace_view"),
+    ),
+    "workspace-scan": ({}, _automation_command("workspace.commands", "cmd_workspace_scan")),
+    "set-workspace-config": (
+        {"links_file": (False, "str|null"), "node_path": (False, "str|null"), "visible": (False, "dict")},
+        _automation_command("workspace.commands", "cmd_set_workspace_config"),
+    ),
 }
 
 
@@ -941,7 +951,7 @@ def run(command: str, payload: Optional[dict], db_path: Path) -> dict:
     allow_upgrade = (command == "migrate")
     ctx = Context(db_path, allow_upgrade=allow_upgrade)
     try:
-        if command in {"overview", "list-tasks", "list-events", "desktop-status"}:
+        if command in {"overview", "list-tasks", "list-events", "desktop-status", "workspace-view"}:
             ctx.conn.execute("PRAGMA query_only=ON")
         # Check inside each write transaction as well as before a mutating
         # command, so a task cannot be replanned/overridden during its checks.

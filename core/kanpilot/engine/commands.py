@@ -106,7 +106,9 @@ def cmd_attention_list(ctx, payload: dict) -> dict:
     items = attention_items(ctx.conn, ctx.now, ctx.now_iso, save_state=save_filter,
                             include_historical=bool(payload.get("include_historical")))
     from .. import worktree_status
-    return {"items": items, "worktree_pool": worktree_status.summary(ctx.conn)}
+    from ..workspace import inbox
+    return {"items": items, "worktree_pool": worktree_status.summary(ctx.conn),
+            "manual": inbox.manual(ctx.conn, int(ctx.now.timestamp() * 1000))}  # §5.35.5
 
 
 def cmd_engine_status(ctx, payload: dict) -> dict:

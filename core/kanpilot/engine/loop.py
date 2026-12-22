@@ -686,6 +686,7 @@ class Reconciler:
             conn.close()
         interval = min(lease / 3.0, 60.0)
         backoff, failures, ticks = 1.0, 0, 0
+        manual_track = None
         try:
             if self.mode == "live":
                 from .. import project_config
@@ -694,12 +695,16 @@ class Reconciler:
                     project_config.migrate_engine_modes(migration, util.now_iso())
                 finally:
                     migration.close()
+                from ..workspace.scan import Refresher
+                manual_track = Refresher(self.db_path, log=self.log)
             while True:
                 if stop_event is not None and stop_event.is_set():
                     break
                 if max_ticks is not None and ticks >= max_ticks:
                     break
                 ticks += 1
+                if manual_track is not None:
+                    manual_track.poke()  # §5.35.6: returns at once, the scan runs on its own thread
                 try:
                     summary = self.reconcile_once()
                     self.log("engine tick %d: %d action(s)" % (ticks, len(summary["actions"])))
@@ -718,6 +723,8 @@ class Reconciler:
                              % (ticks, failures, exc, backoff))
                     sleeper(backoff)
         finally:
+            if manual_track is not None:
+                manual_track.stop()
             done = db.connect(self.db_path)
             try:
                 health.release_lease(done, util.now_iso(), instance_id=instance_id)

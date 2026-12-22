@@ -1048,6 +1048,8 @@ def cmd_doctor(ctx, payload: dict) -> dict:
     checks.append(_doctor_engine_lease(ctx))
     checks.append(_doctor_business_tick(ctx))
     checks.append(_doctor_attention_backlog(ctx))
+    from .workspace.commands import doctor_check as workspace_check
+    checks.append(workspace_check(ctx))  # §5.35.6
     from . import worktree_status
     pool = worktree_status.summary(ctx.conn)
     checks.append({"name": "worktree_pool", "ok": not (pool["quarantined"] or pool["unconfirmed"]),

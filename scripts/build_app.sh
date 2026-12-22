@@ -140,6 +140,8 @@ modules = (
     "engine.commands", "engine.verdict", "engine.loop", "engine.health",
     "engine.steps", "engine.decide", "engine.fallback", "engine.attention",
     "engine.ladder", "engine.rounds", "engine.runners",
+    "workspace.jscompat", "workspace.jsre", "workspace.qoder", "workspace.rules", "workspace.bridge", "workspace.collect",
+    "workspace.projection", "workspace.worker", "workspace.state", "workspace.scan", "workspace.inbox", "workspace.commands",
 )
 for name in modules:
     relative = Path("kanpilot") / (name.replace(".", "/") + ".py")
@@ -152,9 +154,10 @@ for name in modules:
     module = importlib.import_module("kanpilot." + name)
     if not Path(module.__file__).resolve().is_relative_to(bundled.resolve()):
         raise SystemExit("Core imported outside app bundle: " + name)
-for relative in (Path("executor_prompts/review_cli.md"), Path("executor_prompts/planner_prompt.md")):
+for relative in (Path("executor_prompts/review_cli.md"), Path("executor_prompts/planner_prompt.md"),
+                 Path("kanpilot/workspace/skill_bridge.mjs")):
     if hashlib.sha256((source / relative).read_bytes()).digest() != hashlib.sha256((bundled / relative).read_bytes()).digest():
-        raise SystemExit("Bundled prompt differs from source: " + str(relative))
+        raise SystemExit("Bundled resource differs from source: " + str(relative))
 for name in ("protocol.md", "automation-contract.md", "release-contract.md", "harness-contract.md"):
     if (source.parent / "docs" / name).read_bytes() != (bundled.parent / "docs" / name).read_bytes():
         raise SystemExit("Bundled contract differs from source: " + name)

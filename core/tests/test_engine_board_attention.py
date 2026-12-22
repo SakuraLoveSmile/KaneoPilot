@@ -11,6 +11,7 @@ import unittest
 from helpers import PROJECTS, WORKSPACE_ID, KanpilotTestCase  # noqa: E402
 from kanpilot import db, util  # noqa: E402
 from kanpilot.engine import attention  # noqa: E402
+from test_workspace_inbox import NOT_CONFIGURED  # noqa: E402
 
 
 class TestBoardAttention(KanpilotTestCase):
@@ -64,7 +65,8 @@ class TestBoardAttention(KanpilotTestCase):
         listed = self.call("list-tasks", {})
         listing = self.call("attention-list", {})
         expected = {"items": [], "worktree_pool": {
-            "free": 0, "leased": 0, "quarantined": 0, "unconfirmed": 0, "waiting": [], "slots": []}}
+            "free": 0, "leased": 0, "quarantined": 0, "unconfirmed": 0, "waiting": [], "slots": []},
+            "manual": NOT_CONFIGURED}
         self.assertEqual(overview["attention"], expected)
         self.assertEqual(listed["attention"], expected)
         self.assertEqual(listing, expected)
