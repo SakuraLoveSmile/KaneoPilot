@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +57,9 @@ private val DialogWidth = 320.dp
 /** How long the pairing notice stays on screen. */
 private const val PAIRED_NOTICE_MS = 5_000L
 
+/** How long a copy button confirms the copy. */
+private const val COPIED_LABEL_MS = 2_000L
+
 @Composable
 fun KaneoPilotApp(model: ConsoleModel, updater: SoftwareUpdateModel? = null, onInstallUpdate: () -> Unit = {}, onScan: () -> Unit) {
     val s = model.state
@@ -88,7 +92,7 @@ fun KaneoPilotApp(model: ConsoleModel, updater: SoftwareUpdateModel? = null, onI
                     "连接" -> ConnectionScreen(model, updater, onInstallUpdate, onScan)
                     "总览" -> OverviewScreen(model)
                     "任务" -> ObserveTaskList(s.tasks, s.attention.map { it.text("task_id") }.toSet(), model::openTask)
-                    "需要你" -> AttentionList(s.attention, s.attentionTasks, model::openTask)
+                    "需要你" -> AttentionList(s.attention, s.attentionTasks, s.manual, model::openTask)
                 }
             }
         }
@@ -236,15 +240,30 @@ private fun StatusIcon.drawable(): Int = when (this) {
     StatusIcon.Done -> R.drawable.ic_status_done
     StatusIcon.Unknown -> R.drawable.ic_status_unknown
 }
-@Composable private fun AttentionList(items: List<JSONObject>, tasks: List<JSONObject>, onOpen: (String) -> Unit) {
+@Composable private fun AttentionList(items: List<JSONObject>, tasks: List<JSONObject>, manual: ManualTrack?, onOpen: (String) -> Unit) {
     val byId = remember(tasks) { tasks.associateBy { it.text("task_id") } }
+    var trialsOpen by remember { mutableStateOf(false) }
+    var leftoversOpen by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("需要你 · ${items.size}", style = MaterialTheme.typography.titleLarge) }
-        if (items.isEmpty()) item { Empty("当前没有需要你处理的事项") }
+        if (items.isEmpty()) item { Empty(if (manual == null) "当前没有需要你处理的事项" else "自动任务没有需要你处理的事项") }
         items(items, key = { it.text("attention_id").ifBlank { it.text("task_id") } }) { item ->
             AttentionCard(item, byId[item.text("task_id")]) { onOpen(item.text("task_id")) }
         }
+        if (manual != null) {
+            item { Text("手动开发 · ${manual.todo.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp)) }
+            if (manual.todo.isEmpty()) item { Empty("手动开发没有等你处理的事项") }
+            items(manual.todo) { ManualCard(it) }
+            manualFold("待体验 ${manual.trials.size} 条 · 近 14 天 ${manual.recentTrials} 条", manual.trials, trialsOpen) { trialsOpen = !trialsOpen }
+            manualFold("没收好的分支 ${manual.leftovers.size} 条", manual.leftovers, leftoversOpen) { leftoversOpen = !leftoversOpen }
+        }
     }
+}
+/** 旧账默认收起，点标题展开；展开状态用 stateDescription 报出，同「更多统计」。 */
+private fun LazyListScope.manualFold(title: String, rows: List<JSONObject>, expanded: Boolean, onToggle: () -> Unit) {
+    if (rows.isEmpty()) return
+    item { TextButton(onClick = onToggle, modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (expanded) "已展开" else "已收起" }) { Text(title) } }
+    if (expanded) items(rows) { ManualCard(it) }
 }
 /** 自动推进（总览页尾）：连接后左侧为标题与状态，右侧为描边按钮；读到状态前为禁用按钮与离线说明。 */
 @Composable private fun AutoAdvanceCard(paused: Boolean?, enabled: Boolean, onToggle: () -> Unit) {
@@ -720,6 +739,31 @@ private fun autoAdvancePaused(overview: JSONObject?): Boolean? = overview?.optJS
                 AttentionAction.Answer -> OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("打开回答") }
                 AttentionAction.Plan -> OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("查看计划") }
             }
+        }
+    }
+}
+
+/** 手动开发卡片（契约「手动开发」）：版式同上，只读；有提示词的可以复制，签字、合入和清理都在 Mac 的会话里做。 */
+@Composable private fun ManualCard(item: JSONObject) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+    val meta = manualMeta(item)
+    val detail = manualDetail(item)
+    val prompt = item.text("prompt")
+    LaunchedEffect(copied) { if (copied) { delay(COPIED_LABEL_MS); copied = false } }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusChip(manualStatusStyle(item))
+                if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(item.text("title"), style = MaterialTheme.typography.titleMedium)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium)
+            if (prompt.isNotBlank()) OutlinedButton(
+                onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("KaneoPilot", prompt))); copied = true } },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text(if (copied) "已复制" else "复制提示词") }
         }
     }
 }

@@ -29,7 +29,7 @@ data class ConsoleState(
     val connection: Connection? = null, val online: Boolean = false, val loading: Boolean = false,
     val error: String? = null, val notice: String? = null, val updatedAt: String? = null,
     val overview: JSONObject? = null, val tasks: List<JSONObject> = emptyList(), val attention: List<JSONObject> = emptyList(),
-    val attentionTasks: List<JSONObject> = emptyList(),
+    val attentionTasks: List<JSONObject> = emptyList(), val manual: ManualTrack? = null,
     val task: JSONObject? = null, val plan: JSONObject? = null, val review: JSONObject? = null,
     val sessions: List<JSONObject> = emptyList(), val session: JSONObject? = null,
     val sessionReadError: String? = null,
@@ -166,6 +166,13 @@ class ConsoleModel(application: Application) : AndroidViewModel(application) {
         catch (_: Exception) { emptyList() }
     }
 
+    /** The inbox as one read: automated rows, the read-only 手动开发 group, and the tasks behind the rows. */
+    private suspend fun withInbox(client: MobileApi, state: ConsoleState): ConsoleState {
+        val inbox = query(client, "attention-list")
+        val attention = inbox.rows("items")
+        return state.copy(attention = attention, manual = manualTrack(inbox), attentionTasks = readAttentionTasks(client, attention))
+    }
+
     /** One read of the current page. Progress is shown only for user-initiated reads. */
     private suspend fun load(userInitiated: Boolean) {
         val ticket = epochs.page
@@ -219,14 +226,10 @@ class ConsoleModel(application: Application) : AndroidViewModel(application) {
             } else when (snapshot.destination) {
                 "总览" -> {
                     val overview = query(client, "overview")
-                    val attention = query(client, "attention-list").rows("items")
-                    next = next.copy(overview = overview, attention = attention, attentionTasks = readAttentionTasks(client, attention))
+                    next = withInbox(client, next.copy(overview = overview))
                 }
                 "任务" -> next = next.copy(tasks = query(client, "list-tasks").rows("tasks"))
-                "需要你" -> {
-                    val attention = query(client, "attention-list").rows("items")
-                    next = next.copy(attention = attention, attentionTasks = readAttentionTasks(client, attention))
-                }
+                "需要你" -> next = withInbox(client, next)
                 "连接" -> query(client, "overview")
             }
             if (epochs.page == ticket) {
