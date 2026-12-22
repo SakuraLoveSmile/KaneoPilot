@@ -8,6 +8,8 @@ struct PendingView: View {
     @State private var confirmDismissIDs: [String] = []
     @State private var queueExpanded = false
     @State private var failedExpanded = false
+    @State private var trialsExpanded = false
+    @State private var leftoversExpanded = false
     @State private var statusFilter = "all"
     private let rowInsets = EdgeInsets(top: 0, leading: Spacing.xl, bottom: 0, trailing: Spacing.xl)
 
@@ -57,6 +59,19 @@ struct PendingView: View {
         activeRequests.isEmpty && needsUserTasks.isEmpty && recentFailed.isEmpty
     }
 
+    /// 手动开发（KP-DT03，protocol §5.35.5）：配置了看板文件才有；和自动任务分开计数，不进角标。
+    private var manualTrack: ManualTrack? {
+        guard statusFilter == "all" || statusFilter == "attention",
+              let track = model.manualTrack, track.configured else { return nil }
+        return track
+    }
+
+    private var headerSummary: String {
+        let automated = "\(model.attentionCount) 项需要你"
+        guard let track = model.manualTrack, track.configured else { return automated }
+        return automated + " · 手动开发 \(track.counts.todo) 项"
+    }
+
     private var statusOptions: [StatusFilterOption] {
         [StatusFilterOption(id: "all", title: "全部"),
          StatusFilterOption(id: "attention", title: "需处理"),
@@ -82,15 +97,15 @@ struct PendingView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 WorkspaceListHeader(title: "待处理事项", icon: "tray.full",
-                                    summary: "\(model.attentionCount) 项需要你") {
+                                    summary: headerSummary) {
                     StatusFilterBar(selection: $statusFilter, options: statusOptions)
                 }
                 Group {
                     if model.isLoading(.requests) && model.requests.isEmpty {
                         LoadingView()
-                    } else if statusFilter != "all" && filteredIsEmpty {
+                    } else if statusFilter != "all" && filteredIsEmpty && manualTrack == nil {
                         filteredEmptyState
-                    } else if isEmpty {
+                    } else if isEmpty && manualTrack == nil {
                         emptyState
                     } else {
                         contentList
@@ -109,6 +124,10 @@ struct PendingView: View {
                     RequestDetailView(requestID: requestID)
                 }
             }
+        }
+        // 快照由引擎每 60 秒刷新；引擎没在跑时打开本页补扫一次。
+        .task(id: model.manualTrack?.configured) {
+            if let track = model.manualTrack, track.configured, track.stale { await model.scanManualTrack() }
         }
         .confirmationDialog("从「需要你」移除失败记录",
                             isPresented: Binding(get: { !confirmDismissIDs.isEmpty },
@@ -155,6 +174,9 @@ struct PendingView: View {
                 }
             }
             .listRowBackground(Color.clear)
+            if let track = manualTrack {
+                manualSection(track)
+            }
             if (statusFilter == "all" || statusFilter == "queued" || statusFilter == "claimed"),
                !visibleNormalRequests.isEmpty {
                 Section {
@@ -204,7 +226,7 @@ struct PendingView: View {
     @ViewBuilder
     private var attentionRows: some View {
         if needsUserTasks.isEmpty && attentionRequests.isEmpty {
-            Text("暂无需要你处理的事项。下方可查看正常队列与历史失败记录。")
+            Text(isEmpty ? "自动任务暂无需要你处理的事项。" : "暂无需要你处理的事项。下方可查看正常队列与历史失败记录。")
                 .font(.kpSmall)
                 .foregroundStyle(Color.kpSecondary)
                 .listRowInsets(rowInsets)
@@ -219,6 +241,134 @@ struct PendingView: View {
             ForEach(attentionRequests) { request in
                 requestRow(request)
             }
+        }
+    }
+
+    // MARK: 手动开发（KP-DT03，ui-spec §4.2）
+
+    private func manualSection(_ track: ManualTrack) -> some View {
+        Section {
+            if let notice = manualNotice(track) {
+                Label {
+                    Text(notice).foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.kpOrange)
+                }
+                .font(.kpSmall)
+                .fixedSize(horizontal: false, vertical: true)
+                .listRowInsets(rowInsets)
+            }
+            if track.todo.isEmpty {
+                Text("手动开发没有等你处理的事项。")
+                    .font(.kpSmall)
+                    .foregroundStyle(Color.kpSecondary)
+                    .listRowInsets(rowInsets)
+            }
+            ForEach(track.todo) { manualRow($0) }
+            if !track.trials.isEmpty {
+                DisclosureGroup(isExpanded: $trialsExpanded) {
+                    ForEach(track.trials) { manualRow($0) }
+                } label: {
+                    foldLabel("待体验", count: track.trials.count, caption: "近 14 天 \(track.counts.trialsRecent) 条")
+                }
+                .listRowInsets(rowInsets)
+                .listRowSeparatorTint(Color.kpSeparator.opacity(0.5))
+            }
+            if !track.leftovers.isEmpty {
+                DisclosureGroup(isExpanded: $leftoversExpanded) {
+                    ForEach(track.leftovers) { manualRow($0) }
+                } label: {
+                    foldLabel("没收好的分支", count: track.leftovers.count, caption: "没提交、没推送或没清理")
+                }
+                .listRowInsets(rowInsets)
+                .listRowSeparatorTint(Color.kpSeparator.opacity(0.5))
+            }
+        } header: {
+            HStack(spacing: Spacing.s) {
+                Label {
+                    Text("手动开发")
+                } icon: {
+                    Image(systemName: "hammer").frame(width: 14)  // 锤子比「需要决策」的图标宽，标题要左对齐
+                }
+                .font(.kpLabel.weight(.semibold))
+                Spacer(minLength: Spacing.m)
+                Text(model.manualScanning ? "正在扫描…" : TimeFormat.ago(milliseconds: track.scannedAt).map { $0 + "扫描" } ?? "还没扫描过")
+                    .font(.kpSmall)
+                    .foregroundStyle(Color.kpSecondary)
+                    .monospacedDigit()
+                Button("重新扫描") { Task { await model.scanManualTrack() } }
+                    .buttonStyle(.link)
+                    .font(.kpSmall)
+                    .disabled(model.manualScanning)
+                    .help("只读各项目的记录、设计包和分支，更新下面的列表")
+            }
+        }
+        .listRowBackground(Color.clear)
+    }
+
+    private func manualNotice(_ track: ManualTrack) -> String? {
+        if model.manualScanning { return nil }
+        if let error = model.manualScanError ?? track.error {
+            return "扫描没成功：\(error)" + (track.items.isEmpty ? "" : "。下面是上一次的结果。")
+        }
+        return track.stale ? "引擎没有在刷新这份列表，内容可能过期。" : nil
+    }
+
+    /// 只读行：动作只有「复制提示词」；签字、合入、清理都在会话里做。
+    private func manualRow(_ item: ManualItem) -> some View {
+        HStack(spacing: Spacing.m) {
+            rowIcon(manualIcon(item).name, color: manualIcon(item).color)
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(item.title ?? item.manualId)
+                    .font(.kpBody)
+                    .fontWeight(.medium)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(item.caption)
+                    .font(.kpLabel)
+                    .foregroundStyle(Color.kpSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = item.detail {
+                    Text(detail)
+                        .font(.kpSmall)
+                        .foregroundStyle(Color.kpSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            VStack(alignment: .trailing, spacing: Spacing.s) {
+                if let wait = item.waitText {
+                    Text(wait)
+                        .font(.kpSmall)
+                        .foregroundStyle(Color.kpSecondary)
+                        .monospacedDigit()
+                }
+                if let prompt = item.prompt {
+                    Button("复制提示词") {
+                        Workspace.copy(prompt)
+                        model.showToast("已复制提示词")
+                    }
+                    .help(prompt.split(separator: "\n").first.map(String.init) ?? "")
+                }
+            }
+            .frame(minWidth: 88, alignment: .trailing)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.vertical, Spacing.m)
+        .frame(minHeight: RowHeight.preferredTwoLine)
+        .accessibilityElement(children: .contain)
+        .listRowInsets(rowInsets)
+        .listRowSeparatorTint(Color.kpSeparator.opacity(0.5))
+    }
+
+    /// 等你判断的用橙色，有提示词可派的用蓝色，折叠里的旧账用次要色。
+    private func manualIcon(_ item: ManualItem) -> (name: String, color: Color) {
+        switch item.kind {
+        case "trial": return ("hand.tap", .kpSecondary)
+        case "leftover": return ("arrow.triangle.branch", .kpSecondary)
+        case "planned": return ("list.bullet.clipboard", .kpBlue)
+        case "plan_done": return ("flag.checkered", .kpOrange)
+        default: return item.prompt == nil ? ("person.crop.circle.badge.exclamationmark", .kpOrange) : ("shippingbox", .kpBlue)
         }
     }
 

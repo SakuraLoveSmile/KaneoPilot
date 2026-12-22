@@ -583,6 +583,7 @@ enum Labels {
         case "business_tick_fresh": return "调度心跳"
         case "attention_backlog": return "待处理积压"
         case "worktree_pool": return "工作树池"
+        case "workspace": return "手动开发工作区"
         default: return name
         }
     }

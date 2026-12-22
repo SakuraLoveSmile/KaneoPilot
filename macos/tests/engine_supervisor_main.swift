@@ -4,6 +4,41 @@ extension Error { var coreMessage: String { localizedDescription } }
 
 @main
 struct EngineSupervisorFixtures {
+    /// 手动开发（protocol §5.35.5）：旧核心没有这一段，或这一段读不出来，都不影响自动任务的收件箱。
+    private static func checkManualDecoding() throws {
+        func manual(_ json: String) throws -> ManualTrack? {
+            try JSONDecoder.kaneo.decode(AttentionResponse.self, from: Data("{\"items\":[]\(json)}".utf8)).manual
+        }
+        let older = try manual(""), malformed = try manual(#","manual":{"configured":"yes"}"#)
+        precondition(older == nil && malformed == nil)
+    }
+
+    /// 收件箱里的手动分组、设置页读到的开关，以及写回后的变化，都走真实解码和真实命令形状。
+    @MainActor private static func checkManualTrack(_ client: CoreClient, _ supervisor: EngineSupervisor) async throws {
+        try checkManualDecoding()
+        let manual = try await client.run("attention-list", as: AttentionResponse.self).manual!
+        precondition(supervisor.manualTrack?.items == manual.items, "supervisor publishes the same manual section")
+        precondition(manual.configured && manual.todo.count == manual.counts.todo
+                     && manual.todo.count + manual.trials.count + manual.leftovers.count == manual.items.count)
+        precondition(manual.todo.first?.caption == "Harbor · 下一步 · 指定模型 sonnet"
+                     && manual.todo.first?.detail == "SPEC 已确认 · 待安排实现")
+        precondition(manual.trials.map(\.caption) == ["Harbor · 最小修复 · 轻量档", "Lantern · 严格质量 · 完整档"])
+        precondition(manual.leftovers.first?.waitText == nil && manual.trials.first?.waitText == "2 天")
+
+        // 项目编号带下划线：解码字典键不能套用 snake_case 转换。
+        let hidden = try await client.run("workspace-view", as: WorkspaceViewResponse.self)
+        precondition(hidden.snapshot?.visibility["manual_orchard"]?.visible == false && hidden.config.linksFile != nil)
+        _ = try await client.run("set-workspace-config", payload: ["visible": ["manual_orchard": true]])
+        _ = try await client.run("workspace-scan")
+        let shown = try await client.run("attention-list", as: AttentionResponse.self).manual!
+        precondition(shown.trials.last?.triageText == "未分流", "a record without triage says so")
+        _ = try await client.run("set-workspace-config", payload: ["links_file": NSNull()])
+        let off = try await client.run("workspace-view", as: WorkspaceViewResponse.self)
+        await supervisor.refresh()
+        precondition(!off.configured && off.snapshot == nil && off.config.linksFile == nil)
+        precondition(supervisor.manualTrack?.configured == false && supervisor.manualTrack?.items.isEmpty == true)
+    }
+
     @MainActor static func main() async throws {
         let path = ProcessInfo.processInfo.environment["KANPILOT_CORE"]!
         let mode = CommandLine.arguments[1]
@@ -41,6 +76,7 @@ struct EngineSupervisorFixtures {
             let tasks = try await client.run("list-tasks", as: ListTasksResponse.self).tasks ?? []
             precondition(Set(tasks.filter(\.needsAttention).map(\.taskId)) == Set(inbox.items.map(\.taskId)))
             precondition(tasks.contains(where: { $0.phase == "delivery" && $0.condition == "syncing" }))
+            try await checkManualTrack(client, supervisor)
             let firstLease = supervisor.engineStatus?.instances.first?.leaseExpiresAt
             try await Task.sleep(for: .seconds(2))
             await supervisor.refresh()

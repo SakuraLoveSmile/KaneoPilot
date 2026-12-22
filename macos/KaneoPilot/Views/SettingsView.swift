@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 /// 设置的四页（KP-UI03，ui-spec §4.9）：运行端 / 项目 / 连接 / 高级，默认落在「运行端」。
 /// 角色编辑器与确认弹窗保留，规划 / 执行 / 评审改为运行端页上的摘要行加编辑面板。
@@ -3092,6 +3093,7 @@ struct SettingsView: View {
         case updates = "软件更新"
         case scheduler = "后台与引擎"
         case worktrees = "工作树"
+        case manualTrack = "手动开发"
         case diagnostics = "诊断与数据"
     }
 
@@ -3119,6 +3121,10 @@ struct SettingsView: View {
                         .id(AdvancedGroup.updates)
                         schedulerSection.id(AdvancedGroup.scheduler)
                         worktreeSection.id(AdvancedGroup.worktrees)
+                        SettingsPanel(AdvancedGroup.manualTrack.rawValue, systemImage: "hammer") {
+                            ManualTrackSettingsRows()
+                        }
+                        .id(AdvancedGroup.manualTrack)
                         diagnosticsDataSection.id(AdvancedGroup.diagnostics)
                     }
                     .padding(Spacing.l)
@@ -3877,6 +3883,144 @@ private struct AutoArchiveSettingsRows: View {
             model.showToast("已保存自动归档设置")
         } catch {
             saveError = error.coreMessage
+        }
+    }
+}
+
+/// 手动开发工作区（KP-DT03，protocol §5.35.2）：看板配置文件、最近扫描、按项目显示。
+/// 只写核心里的偏好；不改配置文件，也不动各项目。
+private struct ManualTrackSettingsRows: View {
+    @EnvironmentObject private var model: AppViewModel
+    @State private var view: WorkspaceViewResponse?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var projectsExpanded = false
+    /// 刚拨动的开关：重新扫描要一两秒，先按新值显示。
+    @State private var pending: [String: Bool] = [:]
+
+    private struct Row: Identifiable {
+        let id: String
+        let project: WorkspaceViewResponse.Project
+    }
+
+    /// 有设计包的排前，其余按名称。
+    private var rows: [Row] {
+        (view?.snapshot?.visibility ?? [:]).map { Row(id: $0.key, project: $0.value) }.sorted {
+            if $0.project.hasDesign != $1.project.hasDesign { return $0.project.hasDesign }
+            return $0.project.name.localizedStandardCompare($1.project.name) == .orderedAscending
+        }
+    }
+
+    private func shown(_ row: Row) -> Bool { pending[row.id] ?? row.project.visible }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.m) {
+            SettingsRow("看板配置文件",
+                        detail: view?.config.linksFile ?? "选择看板的 links.json，「需要你」就会列出手动开发的事项。只读取，不改写。") {
+                HStack(spacing: Spacing.s) {
+                    if view?.configured == true {
+                        Button("停用") { Task { await save(["links_file": NSNull()]) } }
+                            .accessibilityLabel("停用手动开发")
+                    }
+                    Button("选择…") { chooseLinksFile() }
+                        .accessibilityLabel("选择看板配置文件")
+                }
+                .disabled(busy || view == nil)
+            }
+            if view?.configured == true {
+                SettingsRow("最近扫描", detail: scanDetail) {
+                    Button("立即扫描") { Task { await scan() } }
+                        .disabled(busy)
+                }
+                if !rows.isEmpty {
+                    DisclosureGroup(isExpanded: $projectsExpanded) {
+                        VStack(alignment: .leading, spacing: Spacing.m) {
+                            ForEach(rows) { row in
+                                Toggle(isOn: Binding(get: { shown(row) }, set: { on in Task { await setVisible(row, on) } })) {
+                                    SettingsRowLabel(title: row.project.name,
+                                                     detail: (row.project.path as NSString).abbreviatingWithTildeInPath
+                                                         + (row.project.hasDesign ? "" : " · 没有设计包"))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .disabled(busy)
+                            }
+                        }
+                        .padding(.top, Spacing.s)
+                    } label: {
+                        SettingsDisclosureLabel("显示的项目", summary: "\(rows.filter(shown).count) / \(rows.count)")
+                    }
+                }
+            }
+            if busy {
+                HStack(spacing: Spacing.s) {
+                    ProgressView().controlSize(.small)
+                    Text("正在扫描…").font(.kpLabel).foregroundStyle(Color.kpSecondary)
+                }
+            }
+            if let message = error ?? view?.error ?? skillNotice {
+                SettingsNotice(text: message, icon: "xmark.circle.fill", tone: Color.kpRed)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await load() }
+    }
+
+    private var scanDetail: String {
+        guard let ago = TimeFormat.ago(milliseconds: view?.scannedAt) else { return "还没扫描过。引擎运行时每 60 秒扫描一次。" }
+        return "\(ago)。引擎运行时每 60 秒扫描一次。"
+    }
+
+    /// 技能读不了时设计包少「规范」一格，其余照常；没写技能目录不算错。
+    private var skillNotice: String? {
+        view?.snapshot?.skillError.flatMap { $0.hasPrefix("技能读不了") ? $0 : nil }
+    }
+
+    private func load() async {
+        do { view = try await model.client.run("workspace-view", as: WorkspaceViewResponse.self) }
+        catch { self.error = error.coreMessage }
+    }
+
+    private func scan() async {
+        busy = true
+        await model.scanManualTrack()
+        error = model.manualScanError
+        await load()
+        pending = [:]
+        busy = false
+    }
+
+    private func save(_ payload: [String: Any]) async {
+        busy = true
+        error = nil
+        do {
+            _ = try await model.client.run("set-workspace-config", payload: payload)
+        } catch {
+            self.error = error.coreMessage
+            pending = [:]
+            busy = false
+            return
+        }
+        await scan()
+    }
+
+    /// 拨回默认值时删掉单独设置，以后默认口径变了会跟着变。
+    private func setVisible(_ row: Row, _ on: Bool) async {
+        pending[row.id] = on
+        await save(["visible": [row.id: on == row.project.default ? NSNull() : on as Any]])
+    }
+
+    private func chooseLinksFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json]
+        panel.prompt = "选择"
+        if let current = view?.config.linksFile {
+            panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent()
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await save(["links_file": url.path]) }
         }
     }
 }

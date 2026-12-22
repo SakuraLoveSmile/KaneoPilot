@@ -156,12 +156,23 @@ final class AppViewModel: ObservableObject {
     private(set) var executorScheduler: EngineSupervisor?
     @Published var attentionItems: [AttentionItem] = []
     private var attentionSubscription: AnyCancellable?
+    /// 手动开发的待处理（KP-DT03，protocol §5.35.5）：和收件箱同一次读取，单独显示、单独计数。
+    @Published private(set) var manualTrack: ManualTrack?
+    private var manualSubscription: AnyCancellable?
+    @Published private(set) var manualScanning = false
+    /// 只记扫描命令本身没跑起来的情况；扫描的失败原因存在快照里（`manualTrack.error`）。
+    @Published private(set) var manualScanError: String?
     private var pausedSubscription: AnyCancellable?
     @Published private var supervisorPaused: Bool?
 
     init() {
         executorScheduler = AppRuntime.shared.scheduler
         attentionSubscription = AppRuntime.shared.scheduler.$attentionItems.sink { [weak self] in self?.attentionItems = $0 }
+        manualSubscription = AppRuntime.shared.scheduler.$manualTrack.sink { [weak self] track in
+            // 引擎后来扫成功了，本页记着的命令失败就不再成立。
+            if track?.scannedAt != self?.manualTrack?.scannedAt { self?.manualScanError = nil }
+            self?.manualTrack = track
+        }
         pausedSubscription = AppRuntime.shared.scheduler.$globalPaused.removeDuplicates().sink { [weak self] in self?.supervisorPaused = $0 }
     }
 
@@ -202,6 +213,21 @@ final class AppViewModel: ObservableObject {
             _ = try await self.client.run("set-automation-global", payload: ["max_active_tasks": maxActiveTasks])
             return "已保存并发上限"
         }
+    }
+
+    /// 扫描一次手动开发并重读收件箱（protocol §5.35.3）。引擎每 60 秒也会扫；这里供快照过期、
+    /// 「重新扫描」和改完设置后使用。扫描只读各项目，失败时快照保留上一次的内容。
+    func scanManualTrack() async {
+        guard !manualScanning else { return }
+        manualScanning = true
+        defer { manualScanning = false }
+        do {
+            _ = try await client.run("workspace-scan", timeout: 90)
+            manualScanError = nil
+        } catch {
+            manualScanError = error.coreMessage
+        }
+        await AppRuntime.shared.scheduler.refresh()
     }
 
     var coreFound: Bool { client.location != nil }

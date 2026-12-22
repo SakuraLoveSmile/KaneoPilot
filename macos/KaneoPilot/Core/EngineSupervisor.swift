@@ -11,6 +11,8 @@ final class EngineSupervisor: ObservableObject {
     @Published private(set) var engineStatus: EngineStatusResponse?
     @Published private(set) var attentionItems: [AttentionItem] = []
     @Published private(set) var attentionLoaded = false
+    /// 手动开发的待处理（protocol §5.35.5）；不进角标、通知和 `attentionItems`。
+    @Published private(set) var manualTrack: ManualTrack?
     @Published private(set) var error: String?
     @Published private(set) var restartFailures = 0
     @Published private(set) var isSchedulingStopped = false
@@ -95,6 +97,7 @@ final class EngineSupervisor: ObservableObject {
             engineStatus = e
             attentionItems = a.items.filter { $0.attentionState == "actionable" }
             attentionLoaded = true
+            if manualTrack != a.manual { manualTrack = a.manual }
             publishNotifications(attentionItems)
             ensureObserverRecovery()
             let healthy = e.instances.contains { $0.active == true }

@@ -2207,6 +2207,12 @@ enum TimeFormat {
         return "\(hours / 24) 天前"
     }
 
+    /// 毫秒时间戳（protocol §5.35）的「多久前」。
+    static func ago(milliseconds: Double?) -> String? {
+        guard let milliseconds else { return nil }
+        return ago(iso.string(from: Date(timeIntervalSince1970: milliseconds / 1000)))
+    }
+
     /// 已等待/排队时长：now - since；按统一时长写法输出，实时等待不显示秒。
     static func waited(since string: String?) -> String? {
         guard let date = parse(string) else { return nil }
@@ -3493,7 +3499,104 @@ struct StartTaskAIActionResponse: Decodable {
 }
 
 // protocol §5.27: one attention snapshot for inbox, menu and notifications.
-struct AttentionResponse: Decodable { let items: [AttentionItem] }
+struct AttentionResponse: Decodable {
+    let items: [AttentionItem]
+    /// 手动开发的待处理（KP-DT03，protocol §5.35.5）。旧核心没有这一段；读不出来也不影响自动任务的收件箱。
+    let manual: ManualTrack?
+
+    private enum CodingKeys: String, CodingKey { case items, manual }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        items = try values.decode([AttentionItem].self, forKey: .items)
+        manual = try? values.decodeIfPresent(ManualTrack.self, forKey: .manual)
+    }
+}
+
+/// 手动开发快照在收件箱里的投影：标签、句子和顺序都由核心给，界面只渲染。
+struct ManualTrack: Decodable, Equatable, Sendable {
+    let configured: Bool
+    /// 毫秒时间戳。
+    let scannedAt: Double?
+    let stale: Bool
+    let error: String?
+    let items: [ManualItem]
+    let counts: Counts
+
+    struct Counts: Decodable, Equatable, Sendable {
+        let todo: Int
+        let trialsRecent: Int
+    }
+
+    /// 等你处理的：计划下一项、做完的计划、设计包。待体验和没收好的分支分开折叠。
+    var todo: [ManualItem] { items.filter { !$0.isFolded } }
+    var trials: [ManualItem] { items.filter { $0.kind == "trial" } }
+    var leftovers: [ManualItem] { items.filter { $0.kind == "leftover" } }
+}
+
+struct ManualItem: Decodable, Equatable, Identifiable, Sendable {
+    let manualId: String
+    let kind: String
+    let label: String?
+    let projectName: String?
+    let title: String?
+    let next: String?
+    let days: Int?
+    let prompt: String?
+    let model: String?
+    let rel: String?
+    let lane: String?
+    let planTier: String?
+    var id: String { manualId }
+    var isFolded: Bool { kind == "trial" || kind == "leftover" }
+
+    /// 任务记录的质量通道与计划档（DT01）；没写的显示「未分流」，不推断。
+    var triageText: String? {
+        guard kind == "trial" else { return nil }
+        let words = [lane.flatMap { ["strict": "严格质量", "lean": "最小修复"][$0] },
+                     planTier.flatMap { ["full": "完整档", "light": "轻量档"][$0] }].compactMap { $0 }
+        return words.isEmpty ? "未分流" : words.joined(separator: " · ")
+    }
+
+    /// 标题下第一行：项目、标签（折叠里的行不重复，折叠标题就是它）；待体验写分流，派活时可能指定模型。
+    var caption: String {
+        [projectName, isFolded ? nil : label, triageText, model.map { "指定模型 \($0)" }]
+            .compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+    }
+
+    /// 标题下第二行：下一步整句；待体验没有下一步，写记录位置。
+    var detail: String? { next ?? (kind == "trial" ? rel : nil) }
+
+    var waitText: String? {
+        guard let days else { return nil }
+        return days > 0 ? "\(days) 天" : "今天"
+    }
+}
+
+/// `workspace-view`（protocol §5.35.3）里设置页要用的部分。
+struct WorkspaceViewResponse: Decodable {
+    let configured: Bool
+    let config: Config
+    let snapshot: Snapshot?
+    let scannedAt: Double?
+    let stale: Bool
+    let error: String?
+
+    struct Config: Decodable { let linksFile: String? }
+    struct Snapshot: Decodable {
+        let skillError: String?
+        let visibility: [String: Project]
+    }
+    struct Project: Decodable {
+        let name: String
+        let path: String
+        let visible: Bool
+        /// 没有单独设过时的显示与否：有设计包的项目默认打开。
+        let `default`: Bool
+        let hasDesign: Bool
+    }
+}
+
 struct AttentionItem: Decodable, Identifiable, Sendable {
     let attentionId: String
     let questionPreview: ExecutionQuestionPreview?

@@ -1245,6 +1245,7 @@ def cmd_doctor(payload):
             {"name": "plan_root", "ok": True, "detail": PLAN_ROOT},
             {"name": "repos_root", "ok": True, "detail": REPOS_ROOT},
             {"name": "state_root", "ok": True, "detail": APP_SUPPORT},
+            {"name": "workspace", "ok": True, "detail": "12 秒前扫描；node /fixture/bin/node"},
             {"name": "kaneo_ping", "ok": True, "detail": "HTTP 200 (fake)",
              "skipped": not online},
         ],
@@ -4662,7 +4663,106 @@ def cmd_attention_list(state, payload):
     def rank(item):
         return 4 if item["failure_code"] in fourth else 2 if item["failure_code"] in second else 3
     items.sort(key=lambda item: (-rank(item), item.get("since") or ""))
-    return {"items": items}
+    return {"items": items, "manual": fake_manual_track(state)}
+
+
+# ---------------------------------------------------------------- 手动开发（protocol §5.35）
+# 项目、路径、提示词全是合成的，不读任何真实工作区。`state["workspace_error"]` 演练扫描失败，
+# `state["workspace_scanned_at"]`（毫秒）写成旧时间演练过期。
+MANUAL_ROOT = "/fixture/projects"
+MANUAL_PROJECTS = {  # project_id: (名称, 有设计包)
+    "manual-harbor": ("Harbor", True),
+    "manual-lantern": ("Lantern", True),
+    "manual_orchard": ("Orchard", False),
+}
+MANUAL_ROWS = [  # 顺序与核心一致：计划下一项 → 做完的计划表 → 设计包 → 待体验 → 没收好的分支
+    {"kind": "planned", "label": "下一步", "project_id": "manual-harbor", "title": "搜索结果分组与键盘选择",
+     "next": "SPEC 已确认 · 待安排实现", "model": "sonnet", "prompt": "按计划表开工 HB-S03：搜索结果分组与键盘选择。\n先读任务记录，再改代码。"},
+    {"kind": "plan_done", "label": "排计划", "project_id": "manual-lantern", "who": "decide", "title": "阅读器改版计划的计划都做完了",
+     "next": "计划里的项都已验收、收好，下一批还没写进计划。"},
+    {"kind": "package", "label": "定稿", "project_id": "manual-lantern", "stage": "gate", "who": "decide", "days": 3,
+     "title": "阅读页：目录与批注侧栏", "next": "看画板，定稿或写修改意见：第 2 轮复核已通过；开工要等「设置页整理」签字"},
+    {"kind": "package", "label": "派活", "project_id": "manual-harbor", "stage": "build", "who": "dispatch", "days": 0,
+     "title": "同步状态与离线提示", "next": "交给执行会话开工：设计已定稿，还没有任务记录",
+     "prompt": "按设计包开工：同步状态与离线提示。\n先读 SPEC.md 和画板，再写任务记录。"},
+    {"kind": "trial", "label": "待体验", "project_id": "manual-harbor", "who": "decide", "days": 2, "recent": True,
+     "title": "HB-S02 搜索框与筛选条", "rel": "docs/plans/hb-s02-search.plan.md", "lane": "lean", "plan_tier": "light"},
+    {"kind": "trial", "label": "待体验", "project_id": "manual-lantern", "who": "decide", "days": 11, "recent": True,
+     "title": "LT-114 导出为 EPUB 时保留脚注、图注与章节锚点，并在失败时给出可重试的原因",
+     "rel": "docs/plans/lt-114-epub-export.plan.md", "lane": "strict", "plan_tier": "full"},
+    {"kind": "trial", "label": "待体验", "project_id": "manual_orchard", "who": "decide", "days": 47, "recent": False,
+     "title": "旧数据迁移", "rel": "docs/plans/or-007-migration.md"},
+    {"kind": "leftover", "label": "没收好", "project_id": "manual-harbor", "title": "main", "branch": "main",
+     "next": "2 个文件没提交（README.md、links.json）"},
+    {"kind": "leftover", "label": "没收好", "project_id": "manual_orchard", "title": "feat/20261127-or-011-batch-import",
+     "branch": "feat/20261127-or-011-batch-import", "next": "3 个提交不在主分支上，对应 or-011-batch-import.md（实现中）"},
+]
+MANUAL_FIELDS = ("manual_id", "kind", "label", "project_id", "project_name", "title", "stage", "who", "next", "since", "days",
+                 "recent", "prompt", "model", "path", "rel", "branch", "lane", "plan_tier")
+
+
+def workspace_config(state):
+    return {"links_file": "/fixture/board/links.json", "node_path": None, "visible": {}, **state.get("workspace_config", {})}
+
+
+def workspace_shown(state, project_id):
+    return workspace_config(state)["visible"].get(project_id, MANUAL_PROJECTS[project_id][1])
+
+
+def fake_manual_track(state):
+    configured = workspace_config(state)["links_file"] is not None
+    now = int(time.time() * 1000)
+    # 没扫描过时取整分钟，和引擎每 60 秒刷新一次的节奏一样，轮询之间不变。
+    scanned_at = state.get("workspace_scanned_at", now // 60000 * 60000) if configured else None
+    items = []
+    for index, row in enumerate(MANUAL_ROWS if configured else []):
+        if not workspace_shown(state, row["project_id"]):
+            continue
+        since = None if row.get("days") is None else now // 86400000 * 86400000 - row["days"] * 86400000
+        items.append({**dict.fromkeys(MANUAL_FIELDS), "project_name": MANUAL_PROJECTS[row["project_id"]][0], "since": since,
+                      "path": "%s/%s" % (MANUAL_ROOT, MANUAL_PROJECTS[row["project_id"]][0]), **row,
+                      "manual_id": "man_%s_%012x" % (row["kind"], index)})
+    of = lambda kind: sum(1 for item in items if item["kind"] == kind)
+    todo = of("package") + of("planned") + of("plan_done")
+    return {"configured": configured, "scanned_at": scanned_at, "error": state.get("workspace_error") if configured else None,
+            "stale": configured and now - scanned_at > 180000, "items": items,
+            "counts": {"todo": todo, "waiting": of("package"), "planned": of("planned"), "plan_done": of("plan_done"),
+                       "trials": of("trial"), "trials_recent": sum(1 for item in items if item["recent"]),
+                       "leftovers": of("leftover"), "leftovers_dirty": 0, "total": len(items)}}
+
+
+def cmd_workspace_view(state, payload):
+    track = fake_manual_track(state)
+    visibility = {key: {"name": name, "path": "%s/%s" % (MANUAL_ROOT, name), "visible": workspace_shown(state, key),
+                        "default": designed, "has_design": designed} for key, (name, designed) in MANUAL_PROJECTS.items()}
+    age = None if track["scanned_at"] is None else (int(time.time() * 1000) - track["scanned_at"]) // 1000
+    return {"configured": track["configured"], "config": workspace_config(state), "scanned_at": track["scanned_at"],
+            "age_seconds": age, "stale": track["stale"], "error": track["error"],
+            "snapshot": {"skill_error": None, "visibility": visibility} if track["configured"] else None}
+
+
+def cmd_workspace_scan(state, payload):
+    if workspace_config(state)["links_file"] is None:
+        return {"configured": False, "scanned_at": None, "took_ms": 0, "counts": None, "error": "还没配置 links.json", "stored": False}
+    error = state.get("workspace_error")
+    if error is None:
+        state["workspace_scanned_at"] = int(time.time() * 1000)
+        save_state(state)
+    return {"configured": True, "scanned_at": None if error else state["workspace_scanned_at"], "took_ms": 900,
+            "counts": None if error else {}, "error": error, "stored": True}
+
+
+def cmd_set_workspace_config(state, payload):
+    config = workspace_config(state)
+    config.update({key: payload[key] for key in ("links_file", "node_path") if key in payload})
+    for key, value in payload.get("visible", {}).items():
+        if value is None:
+            config["visible"].pop(key, None)
+        else:
+            config["visible"][key] = value
+    state["workspace_config"] = config
+    save_state(state)
+    return {"config": config}
 
 
 def cmd_engine_status(state, payload):
@@ -4824,6 +4924,9 @@ COMMANDS = {
     "engine-status": cmd_engine_status,
     "engine-run": cmd_engine_run,
     "attention-list": cmd_attention_list,
+    "workspace-view": cmd_workspace_view,
+    "workspace-scan": cmd_workspace_scan,
+    "set-workspace-config": cmd_set_workspace_config,
     "session-view": lambda s, p: {"session": {"task_id": p.get("task_id"), "run_id": p.get("run_id"), "state": "associated", "backend": "pi_desktop", "run_status": "running", "connection": {"state": "ok", "detail": "隔离假会话"}, "allowed_actions": []}},
     "set-project-engine-mode": lambda s, p: cmd_engine_project_setting(s, p, "engine_mode"),
     "set-project-verify-env": lambda s, p: cmd_engine_project_setting(s, p, "verify_env"),
