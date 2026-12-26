@@ -1,24 +1,24 @@
 {
-  "_captured_at": "2026-11-10",
-  "_provenance": "reconstructed_from_core_parsers",
-  "_note": "按核心解析口径（pi_desktop_worker._turn_status/_turn_identity_matches/prepare_goal_continuation/agent_status 与 pi_desktop_backend.MCPClient.call_tool/_unwrap_invoke_result）重建的脱敏形状样本，非真实 Plus 会话录制；所有 ID 为占位符，不含 token 或 URL。2026-11-10 复核：0.15.14 空闲状态为粗粒度（含 pendingInputs），规划期字段按 worker 契约保留。",
-  "payload": {
-    "content": [
-      {
-        "type": "text",
-        "text": "{\"turn\":{\"endedAt\":\"2026-10-10T09:16:42.000Z\",\"errorCode\":null,\"sessionId\":\"sess-redacted-0001\",\"startedAt\":\"2026-10-10T09:14:58.000Z\",\"status\":\"completed\",\"turnId\":\"turn-redacted-0001\"}}"
-      }
-    ],
-    "structuredContent": {
-      "turn": {
-        "sessionId": "sess-redacted-0001",
-        "turnId": "turn-redacted-0001",
-        "status": "completed",
-        "startedAt": "2026-10-10T09:14:58.000Z",
-        "endedAt": "2026-10-10T09:16:42.000Z",
-        "errorCode": null
-      }
-    },
-    "isError": false
-  }
+ "_captured_at": "2026-12-25",
+ "_provenance": "reconstructed_from_core_parsers",
+ "_note": "本日按当前核心解析口径重新构造的合成夹具（非真实录制、无真实会话文本，日期为本次重建/复核日期）。pi_desktop_worker._turn_status/_turn_identity_matches 所读取的一条合成完成轮次。",
+ "payload": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"turn\": {\"sessionId\": \"00000000-0000-0000-0000-000000000000\", \"turnId\": \"00000000-0000-0000-0000-000000000000\", \"status\": \"completed\", \"startedAt\": \"2000-01-01T00:00:00.000Z\", \"endedAt\": \"2000-01-01T00:00:00.000Z\", \"errorCode\": null}}"
+   }
+  ],
+  "structuredContent": {
+   "turn": {
+    "sessionId": "00000000-0000-0000-0000-000000000000",
+    "turnId": "00000000-0000-0000-0000-000000000000",
+    "status": "completed",
+    "startedAt": "2000-01-01T00:00:00.000Z",
+    "endedAt": "2000-01-01T00:00:00.000Z",
+    "errorCode": null
+   }
+  },
+  "isError": false
+ }
 }

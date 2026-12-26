@@ -1,65 +1,65 @@
 {
-  "_captured_at": "2026-11-10",
-  "_provenance": "reconstructed_from_core_parsers",
-  "_note": "按核心解析口径（pi_desktop_worker._turn_status/_turn_identity_matches/prepare_goal_continuation/agent_status 与 pi_desktop_backend.MCPClient.call_tool/_unwrap_invoke_result）重建的脱敏形状样本，非真实 Plus 会话录制；所有 ID 为占位符，不含 token 或 URL。2026-11-10 复核：0.15.14 空闲状态为粗粒度（含 pendingInputs），规划期字段按 worker 契约保留。",
-  "payload": {
-    "content": [
-      {
-        "type": "text",
-        "text": "{\"session\":{\"hasMoreAfter\":false,\"hasMoreBefore\":false,\"id\":\"sess-redacted-0001\",\"messageEnd\":3,\"messageStart\":0,\"messages\":[{\"content\":\"<redacted task identifier + plan hash + verified plan body>\",\"id\":\"msg-redacted-0001\",\"role\":\"user\",\"timestamp\":\"2026-10-10T09:14:59.000Z\"},{\"content\":\"<redacted assistant plan/execution text>\",\"id\":\"msg-redacted-0002\",\"role\":\"assistant\",\"timestamp\":\"2026-10-10T09:16:20.000Z\"},{\"id\":\"msg-redacted-0003\",\"role\":\"tool\",\"timestamp\":\"2026-10-10T09:16:39.000Z\",\"toolArgs\":{\"command\":\"<redacted verify command>\"},\"toolCallId\":\"toolcall-redacted-0001\",\"toolCompletedAt\":\"2026-10-10T09:16:40.000Z\",\"toolName\":\"Bash\",\"toolResult\":{\"content\":[{\"text\":\"<redacted stdout>\",\"type\":\"text\"}],\"details\":{\"commandShellId\":\"bash\",\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"<redacted stdout>\",\"truncated\":false},\"isError\":false},\"toolStatus\":\"success\"}]}}"
-      }
+ "_captured_at": "2026-12-25",
+ "_provenance": "reconstructed_from_core_parsers",
+ "_note": "本日按当前核心解析口径重新构造的合成夹具（非真实录制、无真实会话文本，日期为本次重建/复核日期）。harness_plus_adapter.plus_messages / pi_desktop_worker._Collector 的合成物理分页及 tool 结构。未读取真实 transcript。 消息身份以 synthetic-message-1/2/3 分别表示三条不同的合成消息；重复读取同一页应去重。",
+ "payload": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"session\": {\"id\": \"00000000-0000-0000-0000-000000000000\", \"messages\": [{\"id\": \"synthetic-message-1\", \"role\": \"user\", \"content\": \"<redacted>\", \"timestamp\": \"2000-01-01T00:00:00.000Z\"}, {\"id\": \"synthetic-message-2\", \"role\": \"assistant\", \"content\": \"<redacted>\", \"timestamp\": \"2000-01-01T00:00:00.000Z\"}, {\"id\": \"synthetic-message-3\", \"role\": \"tool\", \"toolName\": \"Bash\", \"toolStatus\": \"success\", \"toolCallId\": \"00000000-0000-0000-0000-000000000000\", \"toolArgs\": {\"command\": \"<redacted>\"}, \"toolResult\": {\"content\": [{\"type\": \"text\", \"text\": \"<redacted>\"}], \"details\": {\"commandShellId\": \"00000000-0000-0000-0000-000000000000\", \"exitCode\": 0, \"stdout\": \"<redacted>\", \"stderr\": \"\", \"truncated\": false}, \"isError\": false}, \"toolCompletedAt\": \"2000-01-01T00:00:00.000Z\", \"timestamp\": \"2000-01-01T00:00:00.000Z\"}], \"messageStart\": 0, \"messageEnd\": 3, \"hasMoreBefore\": false, \"hasMoreAfter\": false}}"
+   }
+  ],
+  "structuredContent": {
+   "session": {
+    "id": "00000000-0000-0000-0000-000000000000",
+    "messages": [
+     {
+      "id": "synthetic-message-1",
+      "role": "user",
+      "content": "<redacted>",
+      "timestamp": "2000-01-01T00:00:00.000Z"
+     },
+     {
+      "id": "synthetic-message-2",
+      "role": "assistant",
+      "content": "<redacted>",
+      "timestamp": "2000-01-01T00:00:00.000Z"
+     },
+     {
+      "id": "synthetic-message-3",
+      "role": "tool",
+      "toolName": "Bash",
+      "toolStatus": "success",
+      "toolCallId": "00000000-0000-0000-0000-000000000000",
+      "toolArgs": {
+       "command": "<redacted>"
+      },
+      "toolResult": {
+       "content": [
+        {
+         "type": "text",
+         "text": "<redacted>"
+        }
+       ],
+       "details": {
+        "commandShellId": "00000000-0000-0000-0000-000000000000",
+        "exitCode": 0,
+        "stdout": "<redacted>",
+        "stderr": "",
+        "truncated": false
+       },
+       "isError": false
+      },
+      "toolCompletedAt": "2000-01-01T00:00:00.000Z",
+      "timestamp": "2000-01-01T00:00:00.000Z"
+     }
     ],
-    "structuredContent": {
-      "session": {
-        "id": "sess-redacted-0001",
-        "messages": [
-          {
-            "id": "msg-redacted-0001",
-            "role": "user",
-            "content": "<redacted task identifier + plan hash + verified plan body>",
-            "timestamp": "2026-10-10T09:14:59.000Z"
-          },
-          {
-            "id": "msg-redacted-0002",
-            "role": "assistant",
-            "content": "<redacted assistant plan/execution text>",
-            "timestamp": "2026-10-10T09:16:20.000Z"
-          },
-          {
-            "id": "msg-redacted-0003",
-            "role": "tool",
-            "toolName": "Bash",
-            "toolStatus": "success",
-            "toolCallId": "toolcall-redacted-0001",
-            "toolArgs": {
-              "command": "<redacted verify command>"
-            },
-            "toolResult": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<redacted stdout>"
-                }
-              ],
-              "details": {
-                "commandShellId": "bash",
-                "exitCode": 0,
-                "stdout": "<redacted stdout>",
-                "stderr": "",
-                "truncated": false
-              },
-              "isError": false
-            },
-            "toolCompletedAt": "2026-10-10T09:16:40.000Z",
-            "timestamp": "2026-10-10T09:16:39.000Z"
-          }
-        ],
-        "messageStart": 0,
-        "messageEnd": 3,
-        "hasMoreBefore": false,
-        "hasMoreAfter": false
-      }
-    },
-    "isError": false
-  }
+    "messageStart": 0,
+    "messageEnd": 3,
+    "hasMoreBefore": false,
+    "hasMoreAfter": false
+   }
+  },
+  "isError": false
+ }
 }

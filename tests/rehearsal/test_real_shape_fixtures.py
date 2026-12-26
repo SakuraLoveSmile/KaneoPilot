@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -74,7 +75,7 @@ def test_scenario_real_shape_fixture_staleness_gate():
         data = _load(name)
         captured = _captured_on(data, name)
         age = (today - captured).days
-        assert age <= STALENESS_DAYS, (
+        assert 0 <= age <= STALENESS_DAYS, (
             f"{name} 采集于 {captured}（{age} 天前，超过 {STALENESS_DAYS} 天）："
             f"Plus 控制面形状可能已漂移，请从真实 Plus 会话重新录制并更新 "
             f"_captured_at")
@@ -88,7 +89,12 @@ def test_scenario_real_shape_fixture_staleness_gate():
             f"{name} payload 不是 MCP tools/call 结果形状：{sorted(payload)}")
         blob = json.dumps(data, ensure_ascii=False)
         for secret in FORBIDDEN_SUBSTRINGS:
-            assert secret not in blob, f"{name} 含未脱敏内容：{secret!r}"
+            assert secret.lower() not in blob.lower(), f"{name} 含未脱敏内容：{secret!r}"
+        assert not re.search(r"(?:/Users/|/home/|/var/|file://|https?://|[^\s@]+@[^\s@]+\.[A-Za-z]{2,})",
+                             blob, re.IGNORECASE), f"{name} 含未脱敏路径、地址或邮件格式"
+        for match in re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                                blob, re.IGNORECASE):
+            assert match == "00000000-0000-0000-0000-000000000000", f"{name} 含未脱敏 UUID"
 
 
 def test_real_shape_status_matches_worker_parser():
@@ -116,11 +122,20 @@ def test_real_shape_turn_get_matches_worker_parser():
 def test_real_shape_session_get_matches_worker_parser():
     """pi_session_get 形状：分页字段 + 消息条目（role/content）。"""
     data = _load("plus_session_get_real.json")
-    session = data["payload"]["structuredContent"]["session"]
+    payload = data["payload"]
+    structured = payload["structuredContent"]
+    assert len(payload["content"]) == 1
+    assert payload["content"][0]["type"] == "text"
+    assert json.loads(payload["content"][0]["text"]) == structured
+    session = structured["session"]
     for field in SESSION_FIELDS:
         assert field in session, f"session 缺少字段 {field}：{sorted(session)}"
     messages = session["messages"]
     assert isinstance(messages, list) and messages, "messages 应为非空列表"
+    message_ids = [message["id"] for message in messages]
+    assert message_ids == ["synthetic-message-1", "synthetic-message-2", "synthetic-message-3"]
+    assert len(set(message_ids)) == len(messages)
+    assert session["messageEnd"] - session["messageStart"] == len(messages)
     for message in messages:
         role = message.get("role")
         assert isinstance(role, str) and role, message
@@ -133,6 +148,29 @@ def test_real_shape_session_get_matches_worker_parser():
             assert "content" in message, message
     roles = {m["role"] for m in messages}
     assert {"user", "assistant"} <= roles, roles
+
+
+def test_real_shape_session_get_repeat_does_not_reemit():
+    """用实际核心 Collector 验证合成三条消息的身份及重复页去重；完全在内存。"""
+    from kanpilot import pi_desktop_worker
+
+    session = _load("plus_session_get_real.json")["payload"]["structuredContent"]["session"]
+    messages = session["messages"]
+    # gate 尚未打开，Collector 仅在内存排队；不连接 Plus、不写事件日志或 DB。
+    collector = pi_desktop_worker._Collector(None, session["id"], None, "")
+    for _ in range(2):
+        for index, message in enumerate(messages, session["messageStart"]):
+            collector._emit(message, index=index)
+    assert not collector.unrecognized
+    assert set(collector.seen) == {message["id"] for message in messages}
+    assert len(collector.seen) == len(messages) == 3
+    assert [etype for etype, _, _ in collector._queued] == [
+        "user", "assistant_message", "command_output",
+    ]
+    assert [fields["source_message_id"] for _, _, fields in collector._queued] == [
+        message["id"] for message in messages
+    ]
+    assert [fields["source_revision"] for _, _, fields in collector._queued] == [1, 1, 1]
 
 
 def load_tests(loader, standard_tests, pattern):

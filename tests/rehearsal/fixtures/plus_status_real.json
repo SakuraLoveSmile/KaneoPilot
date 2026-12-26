@@ -1,30 +1,30 @@
 {
-  "_captured_at": "2026-11-10",
-  "_provenance": "reconstructed_from_core_parsers",
-  "_note": "按核心解析口径（pi_desktop_worker._turn_status/_turn_identity_matches/prepare_goal_continuation/agent_status 与 pi_desktop_backend.MCPClient.call_tool/_unwrap_invoke_result）重建的脱敏形状样本，非真实 Plus 会话录制；所有 ID 为占位符，不含 token 或 URL。2026-11-10 复核：0.15.14 空闲状态为粗粒度（含 pendingInputs），规划期字段按 worker 契约保留。",
-  "payload": {
-    "content": [
-      {
-        "type": "text",
-        "text": "{\"status\":{\"currentTurnId\":\"turn-redacted-0001\",\"isRunning\":false,\"modelId\":\"model-redacted-0001\",\"pendingPermission\":null,\"pendingPlanId\":null,\"pendingToolConfirmations\":0,\"planningState\":\"inactive\",\"sessionId\":\"sess-redacted-0001\"}}"
-      }
-    ],
-    "structuredContent": {
-      "status": {
-        "sessionId": "sess-redacted-0001",
-        "currentTurnId": "turn-redacted-0001",
-        "planningState": "inactive",
-        "isRunning": false,
-        "pendingPermission": null,
-        "pendingToolConfirmations": 0,
-        "pendingPlanId": null,
-        "modelId": "model-redacted-0001",
-        "pendingInputs": {
-          "count": 0,
-          "requestIds": []
-        }
-      }
-    },
-    "isError": false
-  }
+ "_captured_at": "2026-12-25",
+ "_provenance": "reconstructed_from_core_parsers",
+ "_note": "本日按当前核心解析口径重新构造的合成夹具（非真实录制、无真实会话文本，日期为本次重建/复核日期）。harness_plus_adapter.plus_status / pi_desktop_worker 的当前包装视图、兼容字段及 pendingInputs。",
+ "payload": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"status\": {\"sessionId\": \"00000000-0000-0000-0000-000000000000\", \"currentTurnId\": \"00000000-0000-0000-0000-000000000000\", \"planningState\": \"inactive\", \"isRunning\": false, \"pendingPermission\": null, \"pendingToolConfirmations\": 0, \"pendingPlanId\": null, \"modelId\": \"synthetic-model\", \"pendingInputs\": {\"count\": 0, \"requestIds\": []}}}"
+   }
+  ],
+  "structuredContent": {
+   "status": {
+    "sessionId": "00000000-0000-0000-0000-000000000000",
+    "currentTurnId": "00000000-0000-0000-0000-000000000000",
+    "planningState": "inactive",
+    "isRunning": false,
+    "pendingPermission": null,
+    "pendingToolConfirmations": 0,
+    "pendingPlanId": null,
+    "modelId": "synthetic-model",
+    "pendingInputs": {
+     "count": 0,
+     "requestIds": []
+    }
+   }
+  },
+  "isError": false
+ }
 }

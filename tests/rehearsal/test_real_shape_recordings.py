@@ -2,8 +2,8 @@
 
 ``fixtures/plus_*_real.json`` 分两类 provenance，本文件只覆盖**真实录制**类：
 
-- ``real_recording_via_mcp_pi_deskto``：由 ``MCP tools/call
-  pi_desktop_invoke`` 对**在线真实 Plus**（pi-desktop-plus 0.15.7）发起只读
+- ``real_recording_via_mcp_pi_desktop_invoke``：由 ``MCP tools/call
+  pi_desktop_invoke`` 对**在线真实 Plus**（Pi-Desktop-Plus 0.15.31）发起只读
   调用后脱敏落盘；载荷形状为 ``{"operation": ..., "result": {...}}`` 或
   ``{"ok": false, "error": {...}}``。
 - ``reconstructed_from_core_parsers``：按核心解析口径重建的脱敏样本，由
@@ -60,8 +60,9 @@ RECORDINGS = {
 FORBIDDEN_SUBSTRINGS = ("Authorization", "Bearer ", "accessToken", "apiKey",
                         "127.0.0.1", "localhost")
 UUID_RE = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
 )
+PRIVATE_FORMAT_RE = re.compile(r"(?:/Users/|/home/|/var/|file://|https?://|[^\s@]+@[^\s@]+\.[A-Za-z]{2,})", re.IGNORECASE)
 
 
 def _load(name):
@@ -73,12 +74,13 @@ def _load(name):
 def test_scenario_real_recordings_freshness_and_shape():
     """场景 25（真实录制半边）：6 件套新鲜度 + provenance + 信封形状 + 脱敏。"""
     today = date.today()
+    observed_version = _load("plus_app_getVersion_real.json")["payload"]["result"]["version"]
     for name, operation in RECORDINGS.items():
         data = _load(name)
         captured = data.get("_captured_at")
         assert isinstance(captured, str) and captured, f"{name} 缺少 _captured_at"
         age = (today - datetime.strptime(captured, "%Y-%m-%d").date()).days
-        assert age <= STALENESS_DAYS, (
+        assert 0 <= age <= STALENESS_DAYS, (
             f"{name} 采集于 {captured}（{age} 天前，超过 {STALENESS_DAYS} 天）："
             f"Plus 控制面形状可能已漂移，请重新录制并更新 _captured_at"
         )
@@ -88,6 +90,8 @@ def test_scenario_real_recordings_freshness_and_shape():
         assert isinstance(data.get("_note"), str) and data["_note"], (
             f"{name} 缺少 _note 说明"
         )
+        assert data.get("_plus_version") == observed_version, f"{name} version provenance mismatch"
+        assert data.get("_redacted") is True, f"{name} must be sanitized"
         assert data.get("_operation") == operation, (
             f"{name} _operation 应为 {operation}"
         )
@@ -108,25 +112,30 @@ def test_scenario_real_recordings_freshness_and_shape():
             )
         blob = json.dumps(data, ensure_ascii=False)
         for secret in FORBIDDEN_SUBSTRINGS:
-            assert secret not in blob, f"{name} 含未脱敏内容：{secret!r}"
+            assert secret.lower() not in blob.lower(), f"{name} 含未脱敏内容：{secret!r}"
+        assert not PRIVATE_FORMAT_RE.search(blob), f"{name} 含未脱敏路径、地址或邮件格式"
         for match in UUID_RE.findall(blob):
             assert match == "00000000-0000-0000-0000-000000000000", (
-                f"{name} 含未脱敏 UUID：{match}"
+                f"{name} 含未脱敏 UUID"
             )
 
 
 def test_scenario_real_recording_agent_status_is_not_terminal():
     """录制事实：agent/getStatus 只给粗粒度存活信号，**不含**终态 outcome。
 
-    0.15.14 增加 ``pendingInputs``（计数 + requestIds）；仍无终态字段。
+    0.15.31 本次真实空闲状态含 currentTurnId/modelId/planningState 与
+    pendingInputs（计数 + requestIds）；仍无终态结果字段。
     """
     data = _load("plus_agent_status_real.json")
     status = data["payload"]["result"]["status"]
     assert set(status) == {"sessionId", "isRunning", "pendingToolConfirmations",
-                           "pendingInputs"}, (
+                           "pendingInputs", "currentTurnId", "modelId", "planningState"}, (
         f"agent/getStatus 字段集已漂移：{sorted(status)}"
     )
     assert isinstance(status["isRunning"], bool)
+    assert re.fullmatch(r"synthetic-turn-[1-9][0-9]*", status["currentTurnId"])
+    assert status["modelId"] == "synthetic-model"
+    assert status["planningState"] in ("inactive", "planning", "awaiting_approval")
     assert isinstance(status["pendingInputs"], dict)
     assert set(status["pendingInputs"]) == {"count", "requestIds"}, status["pendingInputs"]
     for terminal in ("outcome", "terminal", "conclusion", "verdict", "endedAt"):
@@ -186,8 +195,66 @@ def test_scenario_real_recording_goal_report_and_plan_shapes():
     assert len(artifact["sha256"]) == 64, artifact
 
 
+def test_scenario_real_recording_v01531_hold_and_planning_shape():
+    """真实 0.15.31 录制新增的 GoalHold、progress 与规划模型绑定字段。"""
+    report = _load("plus_goal_report_list_real.json")["payload"]["result"]["reports"][0]
+    assert report["status"] == "ready"
+    assert report["executionStatus"] == "completed"
+    assert report["closure"] == "agent_verified"
+    hold = report["hold"]
+    assert {"executionId", "sessionId", "state", "reasons", "segments", "blocks",
+            "resumeCount", "pausedTeam", "version", "createdAt", "updatedAt",
+            "progress"} <= set(hold)
+    assert hold["state"] == "resumed"
+    assert isinstance(hold["pausedTeam"], bool)
+    assert isinstance(hold["resumeCount"], int) and hold["resumeCount"] > 0
+    assert isinstance(hold["reasons"], list) and hold["reasons"]
+    assert all(isinstance(reason.get("code"), str) and reason["code"] for reason in hold["reasons"])
+    assert isinstance(hold["blocks"], list) and hold["blocks"]
+    assert all({"at", "reasons"} <= set(block) for block in hold["blocks"])
+    # 本次实录确有续跑的两个 turn；每段真实结构及红线脱敏值都保留。
+    assert len(hold["segments"]) >= 2
+    segments = hold["segments"]
+    turn_ids = [segment["turnId"] for segment in segments]
+    assert len(turn_ids) == len(set(turn_ids))
+    assert hold["firstTurnId"] == turn_ids[0]
+    assert report["turnId"] in turn_ids
+    for segment in segments:
+        assert {"turnId", "startedAt", "endedAt"} <= set(segment)
+        assert re.fullmatch(r"synthetic-turn-[1-9][0-9]*", segment["turnId"])
+        assert segment["startedAt"] == segment["endedAt"] == 0
+    progress = hold["progress"]
+    assert {"schemaVersion", "sessionId", "proposalId", "executionId",
+            "items", "revision", "updatedAt"} <= set(progress)
+    assert progress["schemaVersion"] == 1
+    assert progress["items"]
+    item_ids = [item["id"] for item in progress["items"]]
+    assert len(item_ids) == len(set(item_ids))
+    for item in progress["items"]:
+        assert {"id", "label", "status"} <= set(item)
+        assert re.fullmatch(r"synthetic-progress-item-[1-9][0-9]*", item["id"])
+        assert item["label"] == "<redacted>"
+        assert item["status"] in ("pending", "in_progress", "completed", "failed")
+    plan = _load("plus_plans_pending_real.json")["payload"]["result"]["history"][0]
+    # 原实录已核对审批轮与执行完成轮不同；匿名 ID 序号保留关系，不持久化原 ID。
+    actual_turn = _load("plus_turn_get_real_recording.json")["payload"]["result"]
+    actual_status = _load("plus_agent_status_real.json")["payload"]["result"]["status"]
+    # Captured proposal belongs to the same session and Goal execution, but its
+    # approval turn is separate from every execution segment (not just the final turn).
+    assert report["sessionId"] == hold["sessionId"] == progress["sessionId"] == plan["sessionId"]
+    assert report["sessionId"] == actual_turn["sessionId"] == actual_status["sessionId"]
+    assert report["executionId"] == hold["executionId"] == progress["executionId"] == plan["executionId"]
+    assert report["proposalId"] == progress["proposalId"] == plan["id"]
+    assert plan["turnId"] not in turn_ids
+    assert report["turnId"] == actual_turn["turnId"] == actual_status["currentTurnId"]
+    assert plan["planningProviderId"] == plan["executionProviderId"] == "synthetic-provider"
+    assert plan["planningModelId"] == plan["executionModelId"] == "synthetic-model"
+    assert plan["plan"] == plan["markdown"] == "<redacted>"
+    assert report["summary"] == report["goalTitle"] == "<redacted>"
+
+
 def test_scenario_real_recording_app_version_matches_doctor_probe():
-    """录制事实：doctor --live 的 plus 版本探针期望值（0.15.14）。"""
+    """录制事实：doctor --live 的 plus 版本探针期望值。"""
     data = _load("plus_app_getVersion_real.json")
     result = data["payload"]["result"]
     assert result["name"] == "Pi-Desktop-Plus", result

@@ -1,8 +1,10 @@
 {
- "_captured_at": "2026-11-10",
+ "_captured_at": "2026-12-25",
  "_provenance": "real_recording_via_mcp_pi_desktop_invoke",
- "_plus_version": "0.15.14",
+ "_plus_version": "0.15.31",
  "_redacted": true,
+ "_operation": "plans/pending",
+ "_note": "本机 Plus 0.15.31 指定测试会话只读 MCP pi_desktop_invoke 实录；仅保留结构及安全状态值。会话/轮次/报告/模型/路径/正文/标签/时间戳均脱敏。",
  "payload": {
   "operation": "plans/pending",
   "result": {
@@ -10,41 +12,40 @@
     {
      "action": "approve",
      "artifact": {
-      "relativePath": ".pi/goal/<redacted>.md",
-      "sha256": "8eedb17bae96d46b0e4537e65a477bd569bd902c425abc808b47da0549599d7b",
-      "sizeBytes": 10403,
+      "relativePath": "synthetic/plan.md",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sizeBytes": 1801,
       "workspaceKind": "project"
      },
-     "createdAt": "2026-11-10T13:28:35.200Z",
-     "errorCode": "GOAL_BLOCKED",
-     "executionId": "<redacted-uuid>",
+     "createdAt": "2000-01-01T00:00:00.000Z",
+     "executionId": "00000000-0000-0000-0000-000000000000",
      "executionKind": "goal",
-     "executionModelId": "<redacted-model>",
-     "executionProviderId": "<redacted-provider>",
-     "executionState": "interrupted",
-     "expiresAt": "2026-11-10T13:58:35.200Z",
-     "id": "<redacted-uuid>",
+     "executionModelId": "synthetic-model",
+     "executionProviderId": "synthetic-provider",
+     "executionState": "completed",
+     "expiresAt": "2000-01-01T00:00:00.000Z",
+     "id": "00000000-0000-0000-0000-000000000000",
      "kind": "goal",
-     "markdown": "<redacted-markdown 5280 chars>",
-     "plan": "<redacted-plan 5280 chars>",
-     "question": "<redacted-question>",
-     "resolvedAt": "2026-11-10T13:31:57.513Z",
+     "markdown": "<redacted>",
+     "plan": "<redacted>",
+     "planningModelId": "synthetic-model",
+     "planningProviderId": "synthetic-provider",
+     "question": "<redacted>",
+     "resolvedAt": "2000-01-01T00:00:00.000Z",
      "revisionIntent": null,
-     "sessionId": "<redacted-uuid>",
+     "sessionId": "00000000-0000-0000-0000-000000000000",
      "status": "approved",
-     "targetPermissionMode": "auto",
-     "title": "补齐封面模式歌词预览卡片的原生验收证据",
-     "toolCallId": "call_00_gjmq92ou0lyg5unqu334qov9",
-     "turnId": "<redacted-uuid>",
-     "updatedAt": "2026-11-10T14:26:01.469Z",
-     "version": 4
+     "targetPermissionMode": "ask",
+     "title": "<redacted>",
+     "toolCallId": "00000000-0000-0000-0000-000000000000",
+     "turnId": "synthetic-turn-3",
+     "updatedAt": "2000-01-01T00:00:00.000Z",
+     "version": 6
     }
    ],
    "kind": null,
    "plans": [],
-   "state": null
+   "state": "inactive"
   }
- },
- "_note": "真实录制：MCP pi_desktop_invoke {operation:\"plans/pending\", args:[{sessionId}]}（0.15.14）。规划产物的结构化形状（artifact/executionState/action/plan）。",
- "_operation": "plans/pending"
+ }
 }

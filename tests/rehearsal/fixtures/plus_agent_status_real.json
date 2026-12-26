@@ -1,22 +1,25 @@
 {
- "_captured_at": "2026-11-10",
+ "_captured_at": "2026-12-25",
  "_provenance": "real_recording_via_mcp_pi_desktop_invoke",
- "_plus_version": "0.15.14",
+ "_plus_version": "0.15.31",
  "_redacted": true,
+ "_operation": "agent/getStatus",
+ "_note": "本机 Plus 0.15.31 指定测试会话只读 MCP pi_desktop_invoke 实录；仅保留结构及安全状态值。会话/轮次/报告/模型/路径/正文/标签/时间戳均脱敏。",
  "payload": {
   "operation": "agent/getStatus",
   "result": {
    "status": {
-    "sessionId": "<redacted-uuid>",
+    "sessionId": "00000000-0000-0000-0000-000000000000",
     "isRunning": false,
+    "currentTurnId": "synthetic-turn-1",
+    "modelId": "synthetic-model",
     "pendingToolConfirmations": 0,
+    "planningState": "inactive",
     "pendingInputs": {
      "count": 0,
      "requestIds": []
     }
    }
   }
- },
- "_note": "真实录制：MCP pi_desktop_invoke {operation:\"agent/getStatus\", args:[sessionId]}（0.15.14）。该端点只给粗粒度存活信号（sessionId/isRunning/pendingToolConfirmations/pendingInputs），不含终态 outcome。",
- "_operation": "agent/getStatus"
+ }
 }

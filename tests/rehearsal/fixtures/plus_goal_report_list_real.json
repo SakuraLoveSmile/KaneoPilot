@@ -1,35 +1,113 @@
 {
- "_captured_at": "2026-11-10",
+ "_captured_at": "2026-12-25",
  "_provenance": "real_recording_via_mcp_pi_desktop_invoke",
- "_plus_version": "0.15.14",
+ "_plus_version": "0.15.31",
  "_redacted": true,
+ "_operation": "goalReport/list",
+ "_note": "本机 Plus 0.15.31 指定测试会话只读 MCP pi_desktop_invoke 实录；仅保留结构及安全状态值。会话/轮次/报告/模型/路径/正文/标签/时间戳均脱敏。GoalHold 与 progress 为本版真实结构；轮次与 item 不同原始身份以无关联递增占位符区分。",
  "payload": {
   "operation": "goalReport/list",
   "result": {
    "reports": [
     {
      "closure": "agent_verified",
-     "createdAt": 1794302040922,
-     "durableSeq": 303,
-     "executionId": "<redacted-uuid>",
+     "createdAt": 0,
+     "durableSeq": 84,
+     "executionId": "00000000-0000-0000-0000-000000000000",
      "executionStatus": "completed",
-     "fileHash": "",
-     "filePath": "<redacted-path>",
-     "fileSize": 0,
-     "goalTitle": "放大并对齐封面模式歌词预览卡片",
+     "fileHash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "filePath": "synthetic/report.json",
+     "fileSize": 21022,
+     "goalTitle": "<redacted>",
+     "hold": {
+      "blocks": [
+       {
+        "at": 0,
+        "reasons": [
+         {
+          "code": "verdict_partial"
+         }
+        ]
+       }
+      ],
+      "createdAt": 0,
+      "executionId": "00000000-0000-0000-0000-000000000000",
+      "firstTurnId": "synthetic-turn-2",
+      "pausedTeam": false,
+      "progress": {
+       "executionId": "00000000-0000-0000-0000-000000000000",
+       "items": [
+        {
+         "id": "synthetic-progress-item-1",
+         "label": "<redacted>",
+         "status": "completed"
+        },
+        {
+         "id": "synthetic-progress-item-2",
+         "label": "<redacted>",
+         "status": "completed"
+        },
+        {
+         "id": "synthetic-progress-item-3",
+         "label": "<redacted>",
+         "status": "completed"
+        },
+        {
+         "id": "synthetic-progress-item-4",
+         "label": "<redacted>",
+         "status": "completed"
+        },
+        {
+         "id": "synthetic-progress-item-5",
+         "label": "<redacted>",
+         "status": "completed"
+        },
+        {
+         "id": "synthetic-progress-item-6",
+         "label": "<redacted>",
+         "status": "completed"
+        }
+       ],
+       "proposalId": "00000000-0000-0000-0000-000000000000",
+       "revision": 7,
+       "schemaVersion": 1,
+       "sessionId": "00000000-0000-0000-0000-000000000000",
+       "updatedAt": 0
+      },
+      "reasons": [
+       {
+        "code": "verdict_partial"
+       }
+      ],
+      "resumeCount": 1,
+      "segments": [
+       {
+        "endedAt": 0,
+        "startedAt": 0,
+        "turnId": "synthetic-turn-2"
+       },
+       {
+        "endedAt": 0,
+        "startedAt": 0,
+        "turnId": "synthetic-turn-1"
+       }
+      ],
+      "sessionId": "00000000-0000-0000-0000-000000000000",
+      "state": "resumed",
+      "updatedAt": 0,
+      "version": 3
+     },
      "integrity": "structured",
-     "proposalId": "<redacted-uuid>",
-     "reportId": "rep-14b797a0fd4c4e7d899b6d421cccdc24",
-     "sessionId": "<redacted-uuid>",
+     "proposalId": "00000000-0000-0000-0000-000000000000",
+     "reportId": "00000000-0000-0000-0000-000000000000",
+     "sessionId": "00000000-0000-0000-0000-000000000000",
      "status": "ready",
-     "summary": "<redacted-summary>",
-     "turnId": "<redacted-uuid>",
-     "updatedAt": 1794304238405,
+     "summary": "<redacted>",
+     "turnId": "synthetic-turn-1",
+     "updatedAt": 0,
      "verdict": "met"
     }
    ]
   }
- },
- "_note": "真实录制：MCP pi_desktop_invoke {operation:\"goalReport/list\", args:[{sessionId}]}（0.15.14）。goal 模式结构化报告清单（status/verdict/integrity/goalTitle）。",
- "_operation": "goalReport/list"
+ }
 }

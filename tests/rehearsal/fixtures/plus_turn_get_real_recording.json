@@ -1,17 +1,17 @@
 {
- "_captured_at": "2026-11-10",
+ "_captured_at": "2026-12-25",
  "_provenance": "real_recording_via_mcp_pi_desktop_invoke",
- "_plus_version": "0.15.14",
+ "_plus_version": "0.15.31",
  "_redacted": true,
+ "_operation": "turn/get",
+ "_note": "本机 Plus 0.15.31 指定测试会话只读 MCP pi_desktop_invoke 实录；仅保留结构及安全状态值。会话/轮次/报告/模型/路径/正文/标签/时间戳均脱敏。",
  "payload": {
   "operation": "turn/get",
   "result": {
-   "endedAt": "2026-11-10T14:26:01.388Z",
-   "sessionId": "<redacted-uuid>",
+   "endedAt": "2000-01-01T00:00:00.000Z",
+   "sessionId": "00000000-0000-0000-0000-000000000000",
    "status": "completed",
-   "turnId": "<redacted-uuid>"
+   "turnId": "synthetic-turn-1"
   }
- },
- "_note": "真实录制：MCP pi_desktop_invoke {operation:\"turn/get\", args:[{sessionId,turnId}]}（0.15.14）。该版本返回 {sessionId,turnId,status,endedAt}，仍无 startedAt/outcome。",
- "_operation": "turn/get"
+ }
 }
